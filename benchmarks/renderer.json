@@ -1,206 +1,199 @@
 {
   "mode": "verified",
-  "exe": "5d2ee25f8be3337b17101e916c7b0eea557c7ce168f0fd525a4737dee1e9191f",
+  "exe": "eca03bb6bd2db3f558e1736d0fc1f626078c1df93c1e428ca146a960d8e40b3a",
   "sdl": "5540b8908453697251e19f33ba8a0dd0b1a6a6b6515f409457021c8d6c82970c",
-  "passed": true,
   "device": "RTX 3080",
   "renderer": "Vulkan",
   "output": "3840x2160",
   "display": "Remote display 1920x1080 32 Hz",
-  "reference": "release-4 path, same binary",
+  "reference": "release-5 path, same binary",
   "live": {
     "all": {
       "ref": {
-        "n": 109.5,
-        "fps": 25.472,
-        "mean": 39.263,
-        "p95": 53.565,
-        "p99": 55.705,
-        "gpu": 99.25,
-        "cpu": 15.129,
-        "present": 24.09
+        "n": 171.5,
+        "mean": 25.0982,
+        "fps": 39.8441,
+        "p95": 27.74,
+        "p99": 28.67,
+        "gpu": 97.35,
+        "clock": 1842.1
       },
       "candidate": {
-        "n": 123,
-        "fps": 28.559,
-        "mean": 35.016,
-        "p95": 48.58,
-        "p99": 53.395,
-        "gpu": 98.95,
-        "cpu": 13.332,
-        "present": 21.636
+        "n": 178.5,
+        "mean": 24.1258,
+        "fps": 41.4494,
+        "p95": 26.51,
+        "p99": 27.215,
+        "gpu": 97.6,
+        "clock": 1842.65
       },
-      "ratio": 1.1212,
+      "ratio": 1.04029,
       "samples": [
         {
-          "n": 109,
-          "fps": 25.224,
-          "mean": 39.645,
-          "p95": 53.64,
-          "p99": 56.3,
-          "gpu": 99.2,
-          "cpu": 15.566,
-          "present": 24.037
+          "n": 172,
+          "mean": 25.0006,
+          "fps": 39.9991,
+          "p95": 27.33,
+          "p99": 28.06,
+          "gpu": 97.2,
+          "clock": 1839.2,
+          "frameLog": "501fdd543eb0d1f2dce0424d46f088072b979e2bc85c97ee13d048a6c3b08af0"
         },
         {
-          "n": 123,
-          "fps": 28.67,
-          "mean": 34.879,
-          "p95": 48.67,
-          "p99": 53.5,
-          "gpu": 98.7,
-          "cpu": 13.537,
-          "present": 21.29
+          "n": 179,
+          "mean": 24.1096,
+          "fps": 41.4773,
+          "p95": 26.52,
+          "p99": 27.18,
+          "gpu": 97.2,
+          "clock": 1843.8,
+          "frameLog": "47c54373860f3b66a9b879242e0239795cee6f752012b8737549f8a8b1ed6480"
         },
         {
-          "n": 123,
-          "fps": 28.448,
-          "mean": 35.152,
-          "p95": 48.49,
-          "p99": 53.29,
-          "gpu": 99.2,
-          "cpu": 13.127,
-          "present": 21.981
+          "n": 178,
+          "mean": 24.142,
+          "fps": 41.4216,
+          "p95": 26.5,
+          "p99": 27.25,
+          "gpu": 98.0,
+          "clock": 1841.5,
+          "frameLog": "1da274f51e71dda6d9cefe6628693ba5d44b8918f1947e7f2155e2d7a6d9e45a"
         },
         {
-          "n": 110,
-          "fps": 25.72,
-          "mean": 38.88,
-          "p95": 53.49,
-          "p99": 55.11,
-          "gpu": 99.3,
-          "cpu": 14.692,
-          "present": 24.143
+          "n": 171,
+          "mean": 25.1958,
+          "fps": 39.6892,
+          "p95": 28.15,
+          "p99": 29.28,
+          "gpu": 97.5,
+          "clock": 1845.0,
+          "frameLog": "74fe3e7fdd59e8bf0d25c4c3d61168badca8e07edb2e447b0e0e9a69bdd4c0b2"
         }
       ]
     },
     "base": {
       "ref": {
-        "n": 253,
-        "fps": 58.803,
-        "mean": 17.008,
-        "p95": 23.405,
-        "p99": 25.02,
-        "gpu": 95.8,
-        "cpu": 3.103,
-        "present": 13.829
+        "n": 440.5,
+        "mean": 9.7595,
+        "fps": 102.4673,
+        "p95": 10.59,
+        "p99": 11.39,
+        "gpu": 99.0,
+        "clock": 1785.0
       },
       "candidate": {
-        "n": 270,
-        "fps": 62.801,
-        "mean": 15.928,
-        "p95": 22.44,
-        "p99": 23.63,
-        "gpu": 95.15,
-        "cpu": 2.947,
-        "present": 12.88
+        "n": 443.5,
+        "mean": 9.7002,
+        "fps": 103.0906,
+        "p95": 10.39,
+        "p99": 11.225,
+        "gpu": 98.95,
+        "clock": 1784.45
       },
-      "ratio": 1.068,
+      "ratio": 1.00608,
       "samples": [
         {
-          "n": 256,
-          "fps": 59.466,
-          "mean": 16.816,
-          "p95": 23.31,
-          "p99": 24.8,
-          "gpu": 95.9,
-          "cpu": 3.15,
-          "present": 13.625
+          "n": 438,
+          "mean": 9.8093,
+          "fps": 101.9439,
+          "p95": 10.64,
+          "p99": 11.5,
+          "gpu": 99.0,
+          "clock": 1789.6,
+          "frameLog": "9957b4e1f90ed9b84771b8c503319554d29ceca90f0ceb0c03bb5bc502b63d7a"
         },
         {
-          "n": 266,
-          "fps": 61.74,
-          "mean": 16.197,
-          "p95": 22.66,
-          "p99": 23.99,
-          "gpu": 94.2,
-          "cpu": 2.935,
-          "present": 13.221
+          "n": 443,
+          "mean": 9.7035,
+          "fps": 103.0559,
+          "p95": 10.41,
+          "p99": 11.29,
+          "gpu": 98.9,
+          "clock": 1782.7,
+          "frameLog": "8f81c70f38b8b2748273252c2d9c823bc9fda03073ef696dd98f8b27536a33c0"
         },
         {
-          "n": 274,
-          "fps": 63.862,
-          "mean": 15.659,
-          "p95": 22.22,
-          "p99": 23.27,
-          "gpu": 96.1,
-          "cpu": 2.959,
-          "present": 12.539
+          "n": 444,
+          "mean": 9.6969,
+          "fps": 103.1253,
+          "p95": 10.37,
+          "p99": 11.16,
+          "gpu": 99.0,
+          "clock": 1786.2,
+          "frameLog": "20ffa6f61db1685e6a33948a3f25c73ce481eb1600a338a1f7bbaefb3f8bf608"
         },
         {
-          "n": 250,
-          "fps": 58.14,
-          "mean": 17.2,
-          "p95": 23.5,
-          "p99": 25.24,
-          "gpu": 95.7,
-          "cpu": 3.057,
-          "present": 14.033
+          "n": 443,
+          "mean": 9.7096,
+          "fps": 102.9907,
+          "p95": 10.54,
+          "p99": 11.28,
+          "gpu": 99.0,
+          "clock": 1780.4,
+          "frameLog": "c0d0ade21cb92d33f7d8df7937dd8ef3e74db568ccd5f2738a33bfadf33bcb3c"
         }
       ]
     },
     "pan": {
       "ref": {
-        "n": 130,
-        "fps": 30.267,
-        "mean": 33.043,
-        "p95": 45.435,
-        "p99": 50.195,
-        "gpu": 98.25,
-        "cpu": 10.457,
-        "present": 22.54
+        "n": 219,
+        "mean": 19.571,
+        "fps": 51.0959,
+        "p95": 25.345,
+        "p99": 26.86,
+        "gpu": 97.0,
+        "clock": 1846.15
       },
       "candidate": {
-        "n": 149.5,
-        "fps": 34.807,
-        "mean": 28.733,
-        "p95": 39.24,
-        "p99": 42.685,
-        "gpu": 98.15,
-        "cpu": 9.436,
-        "present": 19.253
+        "n": 227.5,
+        "mean": 18.8431,
+        "fps": 53.0718,
+        "p95": 24.195,
+        "p99": 26.63,
+        "gpu": 96.9,
+        "clock": 1825.4
       },
-      "ratio": 1.15,
+      "ratio": 1.03867,
       "samples": [
         {
-          "n": 129,
-          "fps": 29.982,
-          "mean": 33.354,
-          "p95": 45.81,
-          "p99": 48.02,
-          "gpu": 98.3,
-          "cpu": 10.073,
-          "present": 23.233
+          "n": 219,
+          "mean": 19.5899,
+          "fps": 51.0468,
+          "p95": 25.41,
+          "p99": 26.99,
+          "gpu": 97.2,
+          "clock": 1842.7,
+          "frameLog": "da3f1c701aa5b02ad4bffb8104e0157dddaf0a8655646e9eb8226f27ad6b8238"
         },
         {
-          "n": 148,
-          "fps": 34.413,
-          "mean": 29.059,
-          "p95": 40.53,
-          "p99": 43.25,
-          "gpu": 98.3,
-          "cpu": 9.781,
-          "present": 19.234
+          "n": 229,
+          "mean": 18.7303,
+          "fps": 53.3895,
+          "p95": 24.14,
+          "p99": 26.51,
+          "gpu": 96.5,
+          "clock": 1823.1,
+          "frameLog": "b7304c5f498ec0f8c1b33fd1c7180d822cc153ddb1d2dfcbdd8c304c6e2bd15f"
         },
         {
-          "n": 151,
-          "fps": 35.202,
-          "mean": 28.407,
-          "p95": 37.95,
-          "p99": 42.12,
-          "gpu": 98.0,
-          "cpu": 9.091,
-          "present": 19.272
+          "n": 226,
+          "mean": 18.9559,
+          "fps": 52.7541,
+          "p95": 24.25,
+          "p99": 26.75,
+          "gpu": 97.3,
+          "clock": 1827.7,
+          "frameLog": "d0036e893a53b809678b66a2dfcfc4078888a388e32643d17dffed2b21142e55"
         },
         {
-          "n": 131,
-          "fps": 30.552,
-          "mean": 32.731,
-          "p95": 45.06,
-          "p99": 52.37,
-          "gpu": 98.2,
-          "cpu": 10.841,
-          "present": 21.847
+          "n": 219,
+          "mean": 19.5522,
+          "fps": 51.145,
+          "p95": 25.28,
+          "p99": 26.73,
+          "gpu": 96.8,
+          "clock": 1849.6,
+          "frameLog": "5185c0ab9efd983df7b5565e7328e7550b6f860f73ca03c9518dd434f039addb"
         }
       ]
     }
@@ -211,77 +204,159 @@
     8.8
   ],
   "frames": {
-    "open": {
-      "a": "pass5-old-open",
-      "b": "pass5-open",
+    "all": {
+      "a": "vk6g-screen-all-0",
+      "b": "vk6g-screen-all-1",
       "world": [
         "80",
         "517e4af2e9b36839"
       ],
       "match": true,
-      "changed": 486,
+      "changed": 14277,
       "max": 1.0,
-      "mae": 1.9852752302540466e-05,
+      "mae": 0.0005901170079596341,
       "detailPercent": 0.0,
+      "fullDetailPercent": -0.00014,
+      "evidence": [
+        "177e4829304f6a679241aee32b188c66bdfef29b5a66d5999cb00b848a48ccdc",
+        "7752fa36e95960ecaaba33bd5fd5aae52e3b61ea63879e3166a60e4b17f322f3"
+      ],
       "refGpuMs": [
-        26.73,
-        26.6
+        21.32,
+        20.87
       ],
       "candidateGpuMs": [
-        21.71,
-        21.07
+        21.59,
+        21.87
       ]
     },
-    "fog": {
-      "a": "pass5-old-fog",
-      "b": "pass5-fog",
+    "base": {
+      "a": "vk6g-screen-base-0",
+      "b": "vk6g-screen-base-1",
       "world": [
         "80",
-        "517e4af2e9b36839"
+        "dd660a067dcb9545"
       ],
       "match": true,
-      "changed": 16,
+      "changed": 22,
       "max": 1.0,
-      "mae": 6.430041139537934e-07,
+      "mae": 8.84130656686466e-07,
       "detailPercent": 0.0,
+      "fullDetailPercent": -1e-05,
+      "evidence": [
+        "57b86ce4e7a6afc284034ee306ea6d1179cbeafc0d1ceb4cff2805a97bced3a8",
+        "a3873f2dc136734173885eb4b2d4e804dd8bf30971c14cc4121a589ec9275648"
+      ],
       "refGpuMs": [
-        10.24,
-        10.16
+        8.93,
+        8.56
       ],
       "candidateGpuMs": [
-        9.54,
-        9.43
+        8.95,
+        8.59
       ]
     },
     "pan": {
-      "a": "run5-old-pan",
-      "b": "run5-pan",
+      "a": "vk6g-screen-pan-0",
+      "b": "vk6g-screen-pan-1",
       "world": [
         "80",
         "517e4af2e9b36839"
       ],
       "match": true,
-      "changed": 468,
+      "changed": 12168,
       "max": 1.0,
-      "mae": 1.900880852190312e-05,
-      "detailPercent": 0.0
+      "mae": 0.0005019852542318404,
+      "detailPercent": 0.0,
+      "fullDetailPercent": 0.0,
+      "evidence": [
+        "a60ff1116aee6e1162be8b6f052a1078291bd966c82d6ade352aee8efb122203",
+        "cb61c16632bcb01ee803bec2094a3437fb05ed8120138083e7b754a7a50c544d"
+      ]
     },
-    "base": {
-      "a": "run5-old-base",
-      "b": "run5-base",
+    "fog": {
+      "a": "vk6g-screen-fog-0",
+      "b": "vk6g-screen-fog-1",
+      "world": [
+        "80",
+        "517e4af2e9b36839"
+      ],
+      "match": true,
+      "changed": 21,
+      "max": 1.0,
+      "mae": 8.84130656686466e-07,
+      "detailPercent": 0.0,
+      "fullDetailPercent": 0.0,
+      "evidence": [
+        "69eb80d63c4a4784df75209c2ffc6e6cf17b28ee5d145e3a24780384436f6a01",
+        "49d970c544e606add21b705a85a1734c6e111bdeee6beb484de18eaebfbaccb9"
+      ],
+      "refGpuMs": [
+        9.47,
+        9.39
+      ],
+      "candidateGpuMs": [
+        9.38,
+        9.38
+      ]
+    },
+    "edge": {
+      "a": "vk6g-screen-edge-0",
+      "b": "vk6g-screen-edge-1",
       "world": [
         "30",
         "ca29132d4c32c5ca"
       ],
       "match": true,
-      "changed": 42,
+      "changed": 4101,
       "max": 1.0,
-      "mae": 1.6878858559721266e-06,
-      "detailPercent": -0.0
+      "mae": 0.0001691100769676268,
+      "detailPercent": 0.0,
+      "fullDetailPercent": 2e-05,
+      "evidence": [
+        "4193783d69a8f60a7704e23300c05317d81c1b3ed6e2565a49c4c3d8a381de5a",
+        "2788d83c1b85560064c489d65d0ccd199dc5acea5b913ee2b73b2768e9d5be6a"
+      ]
+    },
+    "start": {
+      "a": "vk6g-screen-start-0",
+      "b": "vk6g-screen-start-1",
+      "world": [
+        "30",
+        "e22c8164cd2e0775"
+      ],
+      "match": true,
+      "changed": 45,
+      "max": 1.0,
+      "mae": 1.8084490420733346e-06,
+      "detailPercent": -0.0,
+      "fullDetailPercent": -6e-05,
+      "evidence": [
+        "6e5379586da9b9bededf994009e1cffa09f378c1e908a747f851efe833ebbbc7",
+        "976174189f3b6d364027ea1dfd67df40827f62e3d05877ab07cf30fe46896ad6"
+      ]
+    },
+    "ordos": {
+      "a": "vk6g-screen-ordos-0",
+      "b": "vk6g-screen-ordos-1",
+      "world": [
+        "30",
+        "0ef3cf8afca6febd"
+      ],
+      "match": true,
+      "changed": 1063,
+      "max": 1.0,
+      "mae": 4.3282216211082414e-05,
+      "detailPercent": -0.0,
+      "fullDetailPercent": -4e-05,
+      "evidence": [
+        "9ac64684987b1f4d54764c560a5227f80564e00672cbe4e75e63f62192c747a7",
+        "4d87e5c9d2a47045e6e78959d2ef011309065c824cf84d34778db1fa0f9d1b5f"
+      ]
     },
     "off": {
-      "a": "run5-old-off",
-      "b": "run5-off",
+      "a": "vk6g-screen-off-0",
+      "b": "vk6g-screen-off-1",
       "world": [
         "30",
         "4686e602959814a5"
@@ -290,20 +365,52 @@
       "changed": 0,
       "max": 0.0,
       "mae": 0.0,
-      "detailPercent": 0.0
-    },
-    "start": {
-      "a": "run5-old-start",
-      "b": "run5-start",
-      "world": [
-        "30",
-        "e22c8164cd2e0775"
-      ],
-      "match": true,
-      "changed": 5,
-      "max": 1.0,
-      "mae": 8.680555652063049e-07,
-      "detailPercent": -0.0
+      "detailPercent": 0.0,
+      "fullDetailPercent": 0.0,
+      "evidence": [
+        "24217f90ae1dfd28b4e690f5ecffb1b2ec16ee16f668717939e27afa9a17db70",
+        "24217f90ae1dfd28b4e690f5ecffb1b2ec16ee16f668717939e27afa9a17db70"
+      ]
     }
+  },
+  "passed": true,
+  "gpuCrosscheck": {
+    "order": "ABBA",
+    "case": "all",
+    "framesPerSample": 120,
+    "secondWindow": true,
+    "refMs": 21.81,
+    "candidateMs": 21.85,
+    "identicalShots": true,
+    "samples": [
+      {
+        "path": "5",
+        "gpuWaitMs": 20.87,
+        "buildMs": 4.79,
+        "clockMHz": 1908.5,
+        "frameLog": "19933a8f12fea421fd2bfdc48cf5566850fc18f05166fb5debb3589bbdd12992"
+      },
+      {
+        "path": "6",
+        "gpuWaitMs": 21.87,
+        "buildMs": 3.76,
+        "clockMHz": 1903.8,
+        "frameLog": "b90d0abb9dc73a4a61a382c545970e8d85544c4f59898da8d8f2cfccac05fae7"
+      },
+      {
+        "path": "6",
+        "gpuWaitMs": 21.83,
+        "buildMs": 3.85,
+        "clockMHz": 1896.9,
+        "frameLog": "8f67c7b89b43a1800c20d1397f0b36a6fa7b2a518c418ba24205e4a47108c88e"
+      },
+      {
+        "path": "5",
+        "gpuWaitMs": 22.75,
+        "buildMs": 3.73,
+        "clockMHz": 1906.2,
+        "frameLog": "598057b255c22449427a4e3f5735a77e94c81e23badde31d779cde471b2a5f6e"
+      }
+    ]
   }
 }

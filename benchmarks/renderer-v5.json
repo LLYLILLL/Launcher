@@ -1,0 +1,309 @@
+{
+  "mode": "verified",
+  "exe": "5d2ee25f8be3337b17101e916c7b0eea557c7ce168f0fd525a4737dee1e9191f",
+  "sdl": "5540b8908453697251e19f33ba8a0dd0b1a6a6b6515f409457021c8d6c82970c",
+  "passed": true,
+  "device": "RTX 3080",
+  "renderer": "Vulkan",
+  "output": "3840x2160",
+  "display": "Remote display 1920x1080 32 Hz",
+  "reference": "release-4 path, same binary",
+  "live": {
+    "all": {
+      "ref": {
+        "n": 109.5,
+        "fps": 25.472,
+        "mean": 39.263,
+        "p95": 53.565,
+        "p99": 55.705,
+        "gpu": 99.25,
+        "cpu": 15.129,
+        "present": 24.09
+      },
+      "candidate": {
+        "n": 123,
+        "fps": 28.559,
+        "mean": 35.016,
+        "p95": 48.58,
+        "p99": 53.395,
+        "gpu": 98.95,
+        "cpu": 13.332,
+        "present": 21.636
+      },
+      "ratio": 1.1212,
+      "samples": [
+        {
+          "n": 109,
+          "fps": 25.224,
+          "mean": 39.645,
+          "p95": 53.64,
+          "p99": 56.3,
+          "gpu": 99.2,
+          "cpu": 15.566,
+          "present": 24.037
+        },
+        {
+          "n": 123,
+          "fps": 28.67,
+          "mean": 34.879,
+          "p95": 48.67,
+          "p99": 53.5,
+          "gpu": 98.7,
+          "cpu": 13.537,
+          "present": 21.29
+        },
+        {
+          "n": 123,
+          "fps": 28.448,
+          "mean": 35.152,
+          "p95": 48.49,
+          "p99": 53.29,
+          "gpu": 99.2,
+          "cpu": 13.127,
+          "present": 21.981
+        },
+        {
+          "n": 110,
+          "fps": 25.72,
+          "mean": 38.88,
+          "p95": 53.49,
+          "p99": 55.11,
+          "gpu": 99.3,
+          "cpu": 14.692,
+          "present": 24.143
+        }
+      ]
+    },
+    "base": {
+      "ref": {
+        "n": 253,
+        "fps": 58.803,
+        "mean": 17.008,
+        "p95": 23.405,
+        "p99": 25.02,
+        "gpu": 95.8,
+        "cpu": 3.103,
+        "present": 13.829
+      },
+      "candidate": {
+        "n": 270,
+        "fps": 62.801,
+        "mean": 15.928,
+        "p95": 22.44,
+        "p99": 23.63,
+        "gpu": 95.15,
+        "cpu": 2.947,
+        "present": 12.88
+      },
+      "ratio": 1.068,
+      "samples": [
+        {
+          "n": 256,
+          "fps": 59.466,
+          "mean": 16.816,
+          "p95": 23.31,
+          "p99": 24.8,
+          "gpu": 95.9,
+          "cpu": 3.15,
+          "present": 13.625
+        },
+        {
+          "n": 266,
+          "fps": 61.74,
+          "mean": 16.197,
+          "p95": 22.66,
+          "p99": 23.99,
+          "gpu": 94.2,
+          "cpu": 2.935,
+          "present": 13.221
+        },
+        {
+          "n": 274,
+          "fps": 63.862,
+          "mean": 15.659,
+          "p95": 22.22,
+          "p99": 23.27,
+          "gpu": 96.1,
+          "cpu": 2.959,
+          "present": 12.539
+        },
+        {
+          "n": 250,
+          "fps": 58.14,
+          "mean": 17.2,
+          "p95": 23.5,
+          "p99": 25.24,
+          "gpu": 95.7,
+          "cpu": 3.057,
+          "present": 14.033
+        }
+      ]
+    },
+    "pan": {
+      "ref": {
+        "n": 130,
+        "fps": 30.267,
+        "mean": 33.043,
+        "p95": 45.435,
+        "p99": 50.195,
+        "gpu": 98.25,
+        "cpu": 10.457,
+        "present": 22.54
+      },
+      "candidate": {
+        "n": 149.5,
+        "fps": 34.807,
+        "mean": 28.733,
+        "p95": 39.24,
+        "p99": 42.685,
+        "gpu": 98.15,
+        "cpu": 9.436,
+        "present": 19.253
+      },
+      "ratio": 1.15,
+      "samples": [
+        {
+          "n": 129,
+          "fps": 29.982,
+          "mean": 33.354,
+          "p95": 45.81,
+          "p99": 48.02,
+          "gpu": 98.3,
+          "cpu": 10.073,
+          "present": 23.233
+        },
+        {
+          "n": 148,
+          "fps": 34.413,
+          "mean": 29.059,
+          "p95": 40.53,
+          "p99": 43.25,
+          "gpu": 98.3,
+          "cpu": 9.781,
+          "present": 19.234
+        },
+        {
+          "n": 151,
+          "fps": 35.202,
+          "mean": 28.407,
+          "p95": 37.95,
+          "p99": 42.12,
+          "gpu": 98.0,
+          "cpu": 9.091,
+          "present": 19.272
+        },
+        {
+          "n": 131,
+          "fps": 30.552,
+          "mean": 32.731,
+          "p95": 45.06,
+          "p99": 52.37,
+          "gpu": 98.2,
+          "cpu": 10.841,
+          "present": 21.847
+        }
+      ]
+    }
+  },
+  "order": "ABBA",
+  "windowSeconds": [
+    4.5,
+    8.8
+  ],
+  "frames": {
+    "open": {
+      "a": "pass5-old-open",
+      "b": "pass5-open",
+      "world": [
+        "80",
+        "517e4af2e9b36839"
+      ],
+      "match": true,
+      "changed": 486,
+      "max": 1.0,
+      "mae": 1.9852752302540466e-05,
+      "detailPercent": 0.0,
+      "refGpuMs": [
+        26.73,
+        26.6
+      ],
+      "candidateGpuMs": [
+        21.71,
+        21.07
+      ]
+    },
+    "fog": {
+      "a": "pass5-old-fog",
+      "b": "pass5-fog",
+      "world": [
+        "80",
+        "517e4af2e9b36839"
+      ],
+      "match": true,
+      "changed": 16,
+      "max": 1.0,
+      "mae": 6.430041139537934e-07,
+      "detailPercent": 0.0,
+      "refGpuMs": [
+        10.24,
+        10.16
+      ],
+      "candidateGpuMs": [
+        9.54,
+        9.43
+      ]
+    },
+    "pan": {
+      "a": "run5-old-pan",
+      "b": "run5-pan",
+      "world": [
+        "80",
+        "517e4af2e9b36839"
+      ],
+      "match": true,
+      "changed": 468,
+      "max": 1.0,
+      "mae": 1.900880852190312e-05,
+      "detailPercent": 0.0
+    },
+    "base": {
+      "a": "run5-old-base",
+      "b": "run5-base",
+      "world": [
+        "30",
+        "ca29132d4c32c5ca"
+      ],
+      "match": true,
+      "changed": 42,
+      "max": 1.0,
+      "mae": 1.6878858559721266e-06,
+      "detailPercent": -0.0
+    },
+    "off": {
+      "a": "run5-old-off",
+      "b": "run5-off",
+      "world": [
+        "30",
+        "4686e602959814a5"
+      ],
+      "match": true,
+      "changed": 0,
+      "max": 0.0,
+      "mae": 0.0,
+      "detailPercent": 0.0
+    },
+    "start": {
+      "a": "run5-old-start",
+      "b": "run5-start",
+      "world": [
+        "30",
+        "e22c8164cd2e0775"
+      ],
+      "match": true,
+      "changed": 5,
+      "max": 1.0,
+      "mae": 8.680555652063049e-07,
+      "detailPercent": -0.0
+    }
+  }
+}

@@ -1,4 +1,4 @@
-"""고정한 소스의 복사본 두 곳만 교체한다. 원본 셰이더는 같은 실행 파일에 남긴다."""
+"""고정한 소스의 렌더링 관련 복사본만 교체한다. 원본 셰이더는 같은 실행 파일에 남긴다."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -10,7 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GPU = ROOT/'.local/upstream/src/render3d'
 DEST = ROOT/'.local/work/renderer'
 GLSL = ROOT/'.local/tooling/glslang-16.6.0/bin/glslang.exe'
-EXPECTED = {'terrain_v2.hpp':'767f2f2064f6312885f2f0bb09585e8b12f5c708e9f1ffe1ca0043e730c0a978',
+EXPECTED = {'../render/art_pack.cpp':'2f27da6db012ac244a90179a7c2ce98710f4f04140f65d194e225b38c7ab99eb',
+            'terrain_v2.hpp':'767f2f2064f6312885f2f0bb09585e8b12f5c708e9f1ffe1ca0043e730c0a978',
             'terrain_v2.cpp':'0f9150c15bb8e4316754b41ab44923c0d716b1546366dbadb1a03520243103fd',
             'shaders.hlsl':'c2bd89e926cf05aa784ff75e5079acd5d889ed17b8743b5939a592f8eb7eb803',
             'shader_blobs.cpp':'9cbc830bac7528711380823d082748a2210ca12009ce581683df26655225bd33'}
@@ -63,8 +64,120 @@ def interior(hlsl):
     return a+b
 
 
+def lattice_source(hlsl):
+    """셀 위치에만 의존하는 무늬의 네 꼭짓점을 GPU에서 미리 계산한다."""
+    if 'Texture2D<float4> T3Far : register(t8, space2);' not in hlsl:
+        raise ValueError('지형 텍스처 슬롯 확인 필요')
+    # 지도 안쪽에서만 비어 있는 외곽 지형의 8번 슬롯을 쓴다.
+    start=hlsl.index('float spiceRelH(')
+    end=hlsl.index('\n}',start)
+    body=hlsl[start:end]
+    if body.count('vnoise(')!=4 or 'p / 3.6 + 13.0' not in body:
+        raise ValueError('향신료 높이 표본 위치 검토 필요')
+    lookup="""
+float groundValue(float2 p) {
+    const float2 i = floor(p), f = frac(p);
+    const float2 u = f * f * (3.0 - 2.0 * f);
+    const float4 v = T3Far.Load(int3(int2(i) + 64, 0));
+    return lerp(lerp(v.x, v.y, u.x), lerp(v.z, v.w, u.x), u.y);
+}
+
+"""
+    return hlsl[:start]+lookup+body.replace('vnoise(', 'groundValue(')+hlsl[end:]
+
+
+def build_table(base,dxc):
+    start=base.index('float hash12(float2 p) {')
+    end=base.index('\n}',start)+2
+    shader=base[start:end]+"""
+float4 ko_grid_fs(float4 pos : SV_Position) : SV_Target0 {
+    const float2 i = floor(pos.xy - 64.0);
+    return float4(hash12(i), hash12(i + float2(1, 0)), hash12(i + float2(0, 1)), hash12(i + float2(1, 1)));
+}
+"""
+    spv,_=compile_shader(write('ko_grid.hlsl',shader),'ko_grid_fs',dxc)
+    return array('koTable',spv)
+
+
+TABLE_CPP="""
+SDL_GPUTexture* createGroundTable(SDL_GPUDevice* dev, int width, int height) {
+    constexpr auto fmt = SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;
+    constexpr auto usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    if (!SDL_GPUTextureSupportsFormat(dev, fmt, SDL_GPU_TEXTURETYPE_2D, usage)) return nullptr;
+    SDL_GPUShaderCreateInfo ci{};
+    ci.code = koTable;
+    ci.code_size = sizeof(koTable);
+    ci.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    ci.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    ci.entrypoint = "ko_grid_fs";
+    auto* vs = createShader(dev, ShaderId::FxcVs, 0, 0);
+    auto* fs = SDL_CreateGPUShader(dev, &ci);
+    SDL_GPUColorTargetDescription ct{};
+    ct.format = fmt;
+    SDL_GPUGraphicsPipelineCreateInfo pi{};
+    pi.vertex_shader = vs;
+    pi.fragment_shader = fs;
+    pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    pi.rasterizer_state.enable_depth_clip = true;
+    pi.target_info.color_target_descriptions = &ct;
+    pi.target_info.num_color_targets = 1;
+    auto* pipe = vs && fs ? SDL_CreateGPUGraphicsPipeline(dev, &pi) : nullptr;
+    if (vs) SDL_ReleaseGPUShader(dev, vs);
+    if (fs) SDL_ReleaseGPUShader(dev, fs);
+    if (!pipe) return nullptr;
+    SDL_GPUTextureCreateInfo ti{};
+    ti.type = SDL_GPU_TEXTURETYPE_2D;
+    ti.format = fmt;
+    ti.usage = usage;
+    ti.width = Uint32(width);
+    ti.height = Uint32(height);
+    ti.layer_count_or_depth = ti.num_levels = 1;
+    auto* tex = SDL_CreateGPUTexture(dev, &ti);
+    auto* cmd = tex ? SDL_AcquireGPUCommandBuffer(dev) : nullptr;
+    SDL_GPUColorTargetInfo target{};
+    target.texture = tex;
+    target.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    auto* pass = cmd ? SDL_BeginGPURenderPass(cmd, &target, 1, nullptr) : nullptr;
+    bool ready = false;
+    if (pass) {
+        SDL_BindGPUGraphicsPipeline(pass, pipe);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+        ready = SDL_SubmitGPUCommandBuffer(cmd);
+    } else if (cmd) {
+        SDL_CancelGPUCommandBuffer(cmd);
+    }
+    SDL_ReleaseGPUGraphicsPipeline(dev, pipe);
+    if (!ready && tex) SDL_ReleaseGPUTexture(dev, tex);
+    return ready ? tex : nullptr;
+}
+"""
+
+def pack_search():
+    """첫 실행의 프리셋이 경로 지정 전에 저장한 빈 검색 결과를 재사용하지 않는다."""
+    cpp=source('../render/art_pack.cpp')
+    cpp=once(cpp,'void ArtPack::setUserDirOverride(const std::string& dir) { userDirOverride() = dir; }',
+             '''void ArtPack::setUserDirOverride(const std::string& dir) {
+    if (userDirOverride() == dir) return;
+    userDirOverride() = dir;
+    invalidate();
+}''')
+    cpp=once(cpp,'''    if (scanned == 0 || now - scanned > 2000) {
+        scanned = now + 1;''',
+             '''    static int lastGeneration = -1;
+    const int currentGeneration = generation();
+    if (scanned == 0 || lastGeneration != currentGeneration || now + 1 - scanned > 2000) {
+        scanned = now + 1;
+        lastGeneration = currentGeneration;''')
+    write('ko_art_pack.cpp',cpp)
+
+
 def build(dxc):
     DEST.mkdir(exist_ok=True,parents=True)
+    pack_search()
     # 마지막 fwidth 이후에만 분기한다. 단일 밉맵 자원인 향신료는 레벨 0을 명시한다.
     # 완전히 가려진 픽셀도 원본처럼 불투명한 검은색과 같은 깊이를 기록한다.
     base=source('shaders.hlsl')
@@ -119,12 +232,20 @@ def build(dxc):
         path=write('terrain_interior_'+label+'.hlsl',interior(shader))
         spv,dxil=compile_shader(path,'terrain3_fs',dxc,'-inside-'+label)
         h+=array('koInside_'+label,spv)
-    write('ko_shaders.inc',h)
+        path=write('terrain_lattice_'+label+'.hlsl',lattice_source(interior(shader)))
+        spv,_=compile_shader(path,'terrain3_fs',dxc,'-grid-'+label)
+        h+=array('koGrid_'+label,spv)
+    write('ko_shaders.inc',h+build_table(base,dxc))
     cpp=once(source('shader_blobs.cpp'),'#include <cstddef>','#include <cstddef>\n#include "ko_shaders.inc"')
     cpp=once(cpp,'    SDL_GPUShader* s = SDL_CreateGPUShader(dev, &ci);','''
     SDL_GPUShader* s = nullptr;
     if (inside) {
         if (format != SDL_GPU_SHADERFORMAT_SPIRV || id != ShaderId::Terrain3Fs) return nullptr;
+        if (inside >= 3) {
+            ci.code = inside == 3 ? koGrid_open : koGrid_fog;
+            ci.code_size = inside == 3 ? sizeof(koGrid_open) : sizeof(koGrid_fog);
+            return SDL_CreateGPUShader(dev, &ci);
+        }
         ci.code = inside == 1 ? koInside_open : koInside_fog;
         ci.code_size = inside == 1 ? sizeof(koInside_open) : sizeof(koInside_fog);
         return SDL_CreateGPUShader(dev, &ci);
@@ -151,7 +272,7 @@ def build(dxc):
     cpp=once(cpp,'Uint32 storageBuffers, bool lite) {','Uint32 storageBuffers, bool lite, bool stock=false, int inside=0) {')
     cpp=once(cpp,'if ((terrain || clarity) &&','if (!stock && (terrain || clarity) &&')
     anchor='SDL_GPUShader* createShader(SDL_GPUDevice* dev, ShaderId id, Uint32 samplers, Uint32 uniforms, Uint32 storageBuffers) {'
-    cpp=once(cpp,anchor,'''SDL_GPUShader* createOpenTerrain(SDL_GPUDevice* dev, int inside) {
+    cpp=once(cpp,anchor,TABLE_CPP+'''SDL_GPUShader* createOpenTerrain(SDL_GPUDevice* dev, int inside) {
     return create(dev, ShaderId::Terrain3Fs, 13, 3, 1, false, true, inside);
 }
 
@@ -159,12 +280,14 @@ def build(dxc):
     write('ko_blobs.cpp',cpp)
     (DEST/'render3d').mkdir(exist_ok=True)
     head=once(source('terrain_v2.hpp'),'    SDL_GPUGraphicsPipeline* faithPipe_ = nullptr;',
-              '    SDL_GPUGraphicsPipeline* insidePipe_[2]{};\n    SDL_GPUGraphicsPipeline* openPipe_ = nullptr;\n    SDL_GPUGraphicsPipeline* faithPipe_ = nullptr;')
+              '    SDL_GPUTexture* groundTable_ = nullptr;\n    int gridMapW_ = 0, gridMapH_ = 0;\n    SDL_GPUGraphicsPipeline* gridPipe_[2]{};\n    SDL_GPUGraphicsPipeline* insidePipe_[2]{};\n    SDL_GPUGraphicsPipeline* openPipe_ = nullptr;\n    SDL_GPUGraphicsPipeline* faithPipe_ = nullptr;')
     write('render3d/terrain_v2.hpp',head)
     terrain=once(source('terrain_v2.cpp'),'namespace d2k::render3d {',
-                  'namespace d2k::render3d {\nSDL_GPUShader* createOpenTerrain(SDL_GPUDevice*, int);')
+                  'namespace d2k::render3d {\nSDL_GPUShader* createOpenTerrain(SDL_GPUDevice*, int);\nSDL_GPUTexture* createGroundTable(SDL_GPUDevice*, int, int);')
     terrain=once(terrain,'    if (faithPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, faithPipe_);',
-                 '''    for (auto* pipe : insidePipe_) if (pipe) SDL_ReleaseGPUGraphicsPipeline(dev_, pipe);
+                 '''    if (groundTable_) SDL_ReleaseGPUTexture(dev_, groundTable_);
+    for (auto* pipe : gridPipe_) if (pipe) SDL_ReleaseGPUGraphicsPipeline(dev_, pipe);
+    for (auto* pipe : insidePipe_) if (pipe) SDL_ReleaseGPUGraphicsPipeline(dev_, pipe);
     if (openPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, openPipe_);
     if (faithPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, faithPipe_);''')
     anchor='        faithPipe_ = createPipeline(dev_, pi, "terrain_v2 faithPipe");'
@@ -183,7 +306,29 @@ def build(dxc):
                         SDL_ReleaseGPUShader(dev_, fs3);
                     }
                 }
+                if (insidePipe_[0] && !SDL_getenv("D2K_KO_NO_GRID")) {
+                    for (int i=0; i<2; ++i) {
+                        if (auto* gridFs = createOpenTerrain(dev_, i+3)) {
+                            pi.fragment_shader = gridFs;
+                            gridPipe_[i] = createPipeline(dev_, pi, "terrain_v2 grid");
+                            SDL_ReleaseGPUShader(dev_, gridFs);
+                        }
+                    }
+                }
             }
+        }''')
+    # 첫 사진 지형 사용 시에만 생성한다. 지도 경계를 넉넉히 포함하고 64 MiB에서 제한한다.
+    anchor='        photo_ = PhotoTerrain::create(dev_, aniso_);'
+    terrain=once(terrain,anchor,anchor+'''
+        if (photo_ && gridPipe_[0] && gridPipe_[1] && guide_.res() > 0) {
+            gridMapW_ = guide_.width() / guide_.res() * TerrainGuide::kPx;
+            gridMapH_ = guide_.height() / guide_.res() * TerrainGuide::kPx;
+            // spiceRelH samples p +/- 3.6 at most. The largest input is p/3.6 + 13.
+            // Reserve 64 lattice cells on each side for neighbouring samples and edge extrapolation.
+            const auto span = [](int n) { return int(std::ceil(double(n) / 3.6)) + 128; };
+            const int w = span(gridMapW_), h = span(gridMapH_);
+            if (w <= 2048 && h <= 2048) groundTable_ = createGroundTable(dev_, w, h);
+            if (groundTable_) SDL_Log("KO lattice: %dx%d RGBA32F", w, h);
         }''')
     anchor='        SDL_BindGPUGraphicsPipeline(pass, faith ? faithPipe_ : terrainPipe_);'
     terrain=once(terrain,anchor,'''        const bool openView = faith && openPipe_ && !f.shroudOn;
@@ -195,6 +340,12 @@ def build(dxc):
         const bool inside = faith && !topDown_ && !f.bake && f.surround != 2 &&
                             f.reimagined && f.naturalGrade && f.photo && photo_;
         auto* selected = inside ? insidePipe_[f.shroudOn ? 1 : 0] : nullptr;
+        const bool grid = inside && groundTable_ && f.mapW <= float(gridMapW_) && f.mapH <= float(gridMapH_) && gridPipe_[f.shroudOn ? 1 : 0];
+        if (grid) {
+            selected = gridPipe_[f.shroudOn ? 1 : 0];
+            static const bool gridLog = [](){ SDL_Log("KO ground: cached lattice"); return true; }();
+            (void)gridLog;
+        }
         if (selected) {
             if (f.shroudOn) {
                 static const bool fogLog = [](){ SDL_Log("KO interior: fog"); return true; }();
@@ -205,6 +356,8 @@ def build(dxc):
             }
         }
         SDL_BindGPUGraphicsPipeline(pass, selected ? selected : (openView ? openPipe_ : (faith ? faithPipe_ : terrainPipe_)));''')
+    bind='        SDL_BindGPUFragmentSamplers(pass, 0, sb, faith ? 13 : 7);'
+    terrain=once(terrain,bind,'        if (grid) sb[8].texture = groundTable_;\n'+bind)
     write('ko_terrain.cpp',terrain)
 
 if __name__=='__main__':
