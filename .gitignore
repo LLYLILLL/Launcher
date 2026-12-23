@@ -1,0 +1,10 @@
+.local/
+*.env
+.env*
+*.pem
+__pycache__/
+*.log
+*.sav
+*.d2kup
+*.zip
+/업데이트/
