@@ -22,5 +22,11 @@ $release="$out/release"
 New-Item -ItemType Directory -Force -Path $release|Out-Null
 $library='.local/portable/OpenD2K-0.0.7-windows-x64/SDL3.dll'
 if((Get-FileHash -LiteralPath $library).Hash -ne '5540B8908453697251E19F33BA8A0DD0B1A6A6B6515F409457021C8D6C82970C'){throw '배포용 SDL3 버전 확인 필요'}
+# game_test와 직접 실행한 빌드도 배포본과 같은 SDL3 런타임을 사용한다.
+$localSdl=Join-Path $out 'SDL3.dll'
+if(!(Test-Path -LiteralPath $localSdl) -or
+   (Get-FileHash -LiteralPath $localSdl).Hash -ne (Get-FileHash -LiteralPath $library).Hash){
+    Copy-Item -LiteralPath $library -Destination $localSdl
+}
 Copy-Item -LiteralPath "$out/$gameTarget.exe",$library -Destination $release
 Get-Date -Format HH:mm:ss

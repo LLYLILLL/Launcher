@@ -52,6 +52,17 @@ def array(name,blob):
     return 'alignas(4) static constexpr unsigned char '+name+'[] = {\n'+'\n'.join(rows)+'\n};\n'
 
 
+def interior(hlsl):
+    """Reimagined의 자연색·사진 지형이 켜진 지도 내부 전용. 외곽과 탑다운은 기본 경로를 사용한다."""
+    start=hlsl.index('void reimCliff(')
+    a,b=hlsl[:start],hlsl[start:]
+    for key,val in [('t3Reim[0].x','1.0'), ('t3Photo[0].x','1.0'), ('t3Reim[3].w','1.0'),
+                    ('t3Reim[3].z','1.0'), ('sk.y > 1.5','false'), ('t3Guide.z > 0.5','false')]:
+        if key not in b:raise ValueError('지형 조건 변경 감지 '+key)
+        b=b.replace(key,val)
+    return a+b
+
+
 def build(dxc):
     DEST.mkdir(exist_ok=True,parents=True)
     # 마지막 fwidth 이후에만 분기한다. 단일 밉맵 자원인 향신료는 레벨 0을 명시한다.
@@ -104,10 +115,20 @@ def build(dxc):
             raise ValueError('기준 셰이더 오류')
         spv,dxil=compile_shader(path,entry,dxc)
         h+=array('koSpv_'+entry,spv)+array('koDxil_'+entry,dxil)
+    for label,shader in (('open',base),('fog',code)):
+        path=write('terrain_interior_'+label+'.hlsl',interior(shader))
+        spv,dxil=compile_shader(path,'terrain3_fs',dxc,'-inside-'+label)
+        h+=array('koInside_'+label,spv)
     write('ko_shaders.inc',h)
     cpp=once(source('shader_blobs.cpp'),'#include <cstddef>','#include <cstddef>\n#include "ko_shaders.inc"')
     cpp=once(cpp,'    SDL_GPUShader* s = SDL_CreateGPUShader(dev, &ci);','''
     SDL_GPUShader* s = nullptr;
+    if (inside) {
+        if (format != SDL_GPU_SHADERFORMAT_SPIRV || id != ShaderId::Terrain3Fs) return nullptr;
+        ci.code = inside == 1 ? koInside_open : koInside_fog;
+        ci.code_size = inside == 1 ? sizeof(koInside_open) : sizeof(koInside_fog);
+        return SDL_CreateGPUShader(dev, &ci);
+    }
     const bool terrain = id == ShaderId::Terrain3Fs;
     const bool clarity = id == ShaderId::TonemapFs && !SDL_getenv("D2K_KO_NO_CLARITY");
     if ((terrain || clarity) && !SDL_getenv("D2K_KO_STOCK") &&
@@ -127,31 +148,41 @@ def build(dxc):
     }
     if (!s) s = SDL_CreateGPUShader(dev, &ci);''')
     # 안개가 없을 때는 가림 검사 때문에 느려지지 않도록 기본 파이프라인으로 그린다.
-    cpp=once(cpp,'Uint32 storageBuffers, bool lite) {','Uint32 storageBuffers, bool lite, bool stock=false) {')
+    cpp=once(cpp,'Uint32 storageBuffers, bool lite) {','Uint32 storageBuffers, bool lite, bool stock=false, int inside=0) {')
     cpp=once(cpp,'if ((terrain || clarity) &&','if (!stock && (terrain || clarity) &&')
     anchor='SDL_GPUShader* createShader(SDL_GPUDevice* dev, ShaderId id, Uint32 samplers, Uint32 uniforms, Uint32 storageBuffers) {'
-    cpp=once(cpp,anchor,'''SDL_GPUShader* createOpenTerrain(SDL_GPUDevice* dev) {
-    return create(dev, ShaderId::Terrain3Fs, 13, 3, 1, false, true);
+    cpp=once(cpp,anchor,'''SDL_GPUShader* createOpenTerrain(SDL_GPUDevice* dev, int inside) {
+    return create(dev, ShaderId::Terrain3Fs, 13, 3, 1, false, true, inside);
 }
 
 '''+anchor)
     write('ko_blobs.cpp',cpp)
     (DEST/'render3d').mkdir(exist_ok=True)
     head=once(source('terrain_v2.hpp'),'    SDL_GPUGraphicsPipeline* faithPipe_ = nullptr;',
-              '    SDL_GPUGraphicsPipeline* openPipe_ = nullptr;\n    SDL_GPUGraphicsPipeline* faithPipe_ = nullptr;')
+              '    SDL_GPUGraphicsPipeline* insidePipe_[2]{};\n    SDL_GPUGraphicsPipeline* openPipe_ = nullptr;\n    SDL_GPUGraphicsPipeline* faithPipe_ = nullptr;')
     write('render3d/terrain_v2.hpp',head)
     terrain=once(source('terrain_v2.cpp'),'namespace d2k::render3d {',
-                  'namespace d2k::render3d {\nSDL_GPUShader* createOpenTerrain(SDL_GPUDevice*);')
+                  'namespace d2k::render3d {\nSDL_GPUShader* createOpenTerrain(SDL_GPUDevice*, int);')
     terrain=once(terrain,'    if (faithPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, faithPipe_);',
-                 '''    if (openPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, openPipe_);
+                 '''    for (auto* pipe : insidePipe_) if (pipe) SDL_ReleaseGPUGraphicsPipeline(dev_, pipe);
+    if (openPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, openPipe_);
     if (faithPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, faithPipe_);''')
     anchor='        faithPipe_ = createPipeline(dev_, pi, "terrain_v2 faithPipe");'
     terrain=once(terrain,anchor,anchor+'''
         if (faithPipe_ && !SDL_getenv("D2K_KO_STOCK")) {
-            if (auto* open = createOpenTerrain(dev_)) {
+            if (auto* open = createOpenTerrain(dev_, 0)) {
                 pi.fragment_shader = open;
                 openPipe_ = createPipeline(dev_, pi, "terrain_v2 open");
                 SDL_ReleaseGPUShader(dev_, open);
+            }
+            if (!topDown_ && !SDL_getenv("D2K_KO_GENERIC")) {
+                for (int i=0; i<2; ++i) {
+                    if (auto* fs3 = createOpenTerrain(dev_, i+1)) {
+                        pi.fragment_shader = fs3;
+                        insidePipe_[i] = createPipeline(dev_, pi, "terrain_v2 inside");
+                        SDL_ReleaseGPUShader(dev_, fs3);
+                    }
+                }
             }
         }''')
     anchor='        SDL_BindGPUGraphicsPipeline(pass, faith ? faithPipe_ : terrainPipe_);'
@@ -160,7 +191,20 @@ def build(dxc):
             static const bool logged = [](){ SDL_Log("KO terrain: open"); return true; }();
             (void)logged;
         }
-        SDL_BindGPUGraphicsPipeline(pass, openView ? openPipe_ : (faith ? faithPipe_ : terrainPipe_));''')
+        // f.surround == 2 draws the outer ring, which uses its own mask and samples.
+        const bool inside = faith && !topDown_ && !f.bake && f.surround != 2 &&
+                            f.reimagined && f.naturalGrade && f.photo && photo_;
+        auto* selected = inside ? insidePipe_[f.shroudOn ? 1 : 0] : nullptr;
+        if (selected) {
+            if (f.shroudOn) {
+                static const bool fogLog = [](){ SDL_Log("KO interior: fog"); return true; }();
+                (void)fogLog;
+            } else {
+                static const bool openLog = [](){ SDL_Log("KO interior: open"); return true; }();
+                (void)openLog;
+            }
+        }
+        SDL_BindGPUGraphicsPipeline(pass, selected ? selected : (openView ? openPipe_ : (faith ? faithPipe_ : terrainPipe_)));''')
     write('ko_terrain.cpp',terrain)
 
 if __name__=='__main__':
