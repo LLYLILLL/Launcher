@@ -53,11 +53,70 @@
  #include "render3d/terrain_v2.hpp"
  
  #include "formats/model3d.hpp"
-@@ -38,6 +87,67 @@
+@@ -35,9 +84,135 @@
+ #pragma clang diagnostic pop
+ #endif
+ 
++#ifdef _WIN32
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#include <dxgi1_4.h>
++#pragma comment(lib,"dxgi.lib")
++#undef near
++#undef far
++#endif
  namespace fs = std::filesystem;
  
  namespace d2k::render3d {
++// Windows local residency budget, after level assets have been loaded. No driver changes.
++static int cacheRows10(SDL_GPUDevice* dev,int w,int h) {
++    constexpr Uint64 MiB=1024ull*1024;
++    Uint64 available=0;
++#ifdef _WIN32
++    const char* selected=SDL_GetStringProperty(SDL_GetGPUDeviceProperties(dev),SDL_PROP_GPU_DEVICE_NAME_STRING,"");
++    IDXGIFactory1* factory=nullptr;
++    if(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))){
++        for(UINT n=0;;n++){
++            IDXGIAdapter1* adapter=nullptr;
++            if(FAILED(factory->EnumAdapters1(n,&adapter)))break;
++            DXGI_ADAPTER_DESC1 desc{};
++            char title[512]{};
++            if(SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
++                WideCharToMultiByte(CP_UTF8,0,desc.Description,-1,title,int(sizeof title),nullptr,nullptr);
++            const bool match=*selected && SDL_strcasecmp(selected,title)==0;
++            if(match){
++                IDXGIAdapter3* a=nullptr;
++                if(SUCCEEDED(adapter->QueryInterface(IID_PPV_ARGS(&a)))){
++                    DXGI_QUERY_VIDEO_MEMORY_INFO budget{};
++                    if(SUCCEEDED(a->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&budget))){
++                        const auto ceiling=std::min<Uint64>(budget.Budget,desc.DedicatedVideoMemory);
++                        const auto floor=budget.CurrentUsage+768*MiB;
++                        available=ceiling>floor?ceiling-floor:0;
++                        SDL_Log("Q10 budget %llu used %llu spare %llu MiB",ceiling/MiB,budget.CurrentUsage/MiB,available/MiB);
++                    }
++                    a->Release();
++                }
++            }
++            adapter->Release();
++            if(match)break;
++        }
++        factory->Release();
++    }
++#endif
++    if(const auto* cap=SDL_getenv("D2K_CACHE_MIB"))
++        available=std::min<Uint64>(available,MiB*Uint64(std::clamp(SDL_atoi(cap),0,2048)));
++    const auto pitch=Uint64((w+63)&~63)*3*16*4;
++    const int rows=pitch?int(std::min<Uint64>(h,(available/pitch)&~63ull)):0;
++    return rows>=h/4?rows:0;
++}
++
 +struct Material8 {
++    int rows=0;
 +    SDL_GPUGraphicsPipeline *save=nullptr,*load=nullptr;
 +    SDL_GPUTexture* t[3]{};
 +    int w=0,h=0,hits=0,uses=0,builds=0;
@@ -86,18 +145,22 @@
 +    if(!depth || !active || !f.photo || !f.reimagined || !f.naturalGrade || !v.save || !v.load || !vb || !ib || !count){
 +        v.ready=false;v.hits=0;return;
 +    }
-+    if(w!=v.w || h!=v.h){v.release(dev);v.w=w;v.h=h;v.hits=0;}
++    if(w!=v.w || h!=v.h){v.release(dev);v.w=w;v.h=h;v.hits=0;v.rows=0;}
 +    if(!v.matches(f)){v.vp=f.viewProj;v.surround=f.surround;v.sun=f.sun;v.eye=f.eye;v.hits=0;v.ready=false;return;}
-+    if(v.ready || ++v.hits!=8)return;
++    if(v.ready || v.rows<0 || ++v.hits!=8)return;
++    if(v.rows==0){
++        v.rows=cacheRows10(dev,w,h);
++        if(!v.rows){v.rows=-1;SDL_Log("Q10 low budget, direct shading");return;}
++    }
 +    SDL_GPUColorTargetInfo ct[3]{};
 +    for(int i=0;i<3;++i){
 +        if(!v.t[i]){
 +            SDL_GPUTextureCreateInfo ci{};
-+            ci.sample_count=SDL_GPU_SAMPLECOUNT_4;ci.type=SDL_GPU_TEXTURETYPE_2D;ci.width=w;ci.height=h;ci.layer_count_or_depth=1;ci.num_levels=1;
++            ci.sample_count=SDL_GPU_SAMPLECOUNT_4;ci.type=SDL_GPU_TEXTURETYPE_2D;ci.width=w;ci.height=v.rows;ci.layer_count_or_depth=1;ci.num_levels=1;
 +            ci.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;ci.usage=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
 +            v.t[i]=SDL_CreateGPUTexture(dev,&ci);
 +        }
-+        if(!v.t[i]){v.release(dev);return;}
++        if(!v.t[i]){v.release(dev);v.rows=-1;return;}
 +        ct[i].texture=v.t[i];ct[i].load_op=SDL_GPU_LOADOP_CLEAR;ct[i].store_op=SDL_GPU_STOREOP_STORE;
 +    }
 +    SDL_GPUDepthStencilTargetInfo di{};
@@ -107,6 +170,11 @@
 +    di.stencil_store_op=SDL_GPU_STOREOP_DONT_CARE;
 +    auto* pass=SDL_BeginGPURenderPass(cmd,ct,3,&di);
 +    if(!pass)return;
++    if(v.rows<h){
++        const SDL_GPUViewport vp{0,0,float(w),float(h),0,1};
++        const SDL_Rect rect{0,0,w,v.rows};
++        SDL_SetGPUViewport(pass,&vp);SDL_SetGPUScissor(pass,&rect);
++    }
 +    v.writing=writing8=true;
 +    v.ready=terr->draw(pass,cmd,vb,ib,count,f,start,nullptr)==1;
 +    v.writing=writing8=false;
@@ -121,7 +189,7 @@
  
  namespace {
  
-@@ -248,16 +358,38 @@
+@@ -248,16 +423,38 @@
      if (!photo_ && !photoTried_) {
          photoTried_ = true;
          photo_ = PhotoTerrain::create(dev_, aniso_);
@@ -160,12 +228,13 @@
      if (faithPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, faithPipe_);
      if (guideSampler_) SDL_ReleaseGPUSampler(dev_, guideSampler_);
      if (guideMirror_) SDL_ReleaseGPUSampler(dev_, guideMirror_);
-@@ -586,6 +718,49 @@
+@@ -586,6 +783,50 @@
          pi.target_info.depth_stencil_format = depthFormat_;
          pi.target_info.has_depth_stencil_target = true;
          faithPipe_ = createPipeline(dev_, pi, "terrain_v2 faithPipe");
 +        if (faithPipe_ && !SDL_getenv("D2K_KO_STOCK")) {
-+            if(SDL_getenv("D2K_9_LAND") && SDL_getenv("D2K_7_FAST") && pi.multisample_state.sample_count==SDL_GPU_SAMPLECOUNT_4 && SDL_GPUTextureSupportsSampleCount(dev_,SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,SDL_GPU_SAMPLECOUNT_4)){
++            if(SDL_getenv("D2K_9_LAND") && SDL_GPUTextureSupportsFormat(dev_,SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,
++                SDL_GPU_TEXTURETYPE_2D,SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ) && pi.multisample_state.sample_count==SDL_GPU_SAMPLECOUNT_4 && SDL_GPUTextureSupportsSampleCount(dev_,SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,SDL_GPU_SAMPLECOUNT_4)){
 +                auto& mc=materials8[this];
 +                if(auto* sh=createOpenTerrain(dev_,6)){
 +                    auto p=pi;p.fragment_shader=sh;
@@ -210,7 +279,7 @@
          if (!faithPipe_) SDL_Log("3D terrain: faithful pipeline failed: %s", SDL_GetError());
      }
      for (SDL_GPUShader* sh : {vs, fs})
-@@ -1416,6 +1591,14 @@
+@@ -1416,6 +1657,14 @@
  }
  
  void DesignedTerrain::prepare(SDL_GPUCommandBuffer* cmd) {
@@ -225,7 +294,7 @@
      uploadCulled(cmd);
      if (staticUploaded_ && !splatDirty_ && !spiceDirty_ && !instDirty_ && !guideDirty_) return;
      std::vector<SDL_GPUTransferBuffer*> temps;
-@@ -1536,7 +1719,43 @@
+@@ -1536,7 +1785,44 @@
      };
      const bool faith = faithfulActive() && faithPipe_ && guideTex_;
      if (vb && ib && indexCount > 0) {
@@ -256,6 +325,7 @@
 +        if(mc && mc->writing)selected=mc->save;
 +        // 동적 모래 지형 패치는 고정 표면에 담지 않는다.
 +        const bool hit8=mc && !mc->writing && mc->ready && mc->matches(f) && f.patch.count==0;
++        auto* direct10=selected;
 +        if(hit8)selected=mc->load;
 +        if (selected) {
 +            if (f.shroudOn) {
@@ -270,7 +340,7 @@
          bindLightGrid(pass, f.lightGrid, lightFallback_, dev_);
          SDL_PushGPUVertexUniformData(cmd, 0, &vu, sizeof vu);
          Terrain2FU fu{};
-@@ -1613,9 +1832,27 @@
+@@ -1613,9 +1899,45 @@
              }
              SDL_PushGPUFragmentUniformData(cmd, 2, &u3, sizeof u3);
          }
@@ -284,11 +354,29 @@
 +        }
 +        if(hit8){
 +            SDL_BindGPUFragmentStorageTextures(pass,0,mc->t,3);
-+            if(++mc->uses==1)SDL_Log("Q9 visibility reuse %dx%d",mc->w,mc->h);
++            if(++mc->uses==1)SDL_Log("Q10 reuse %dx%d / %d",mc->w,mc->rows,mc->h);
 +        }
 +        const Uint32 n8=faith && f.shroudOn && f.reimagined && q8::tail && dark8[this] &&
 +            (f.surround!=2 || (f.lights && f.lights->storm[0]>.5f && f.lights->edge[0]>=.5f))?q8::tail:0;
-+        if(indexCount>n8){SDL_DrawGPUIndexedPrimitives(pass,indexCount-n8,1,firstIndex,0,0);++calls;}
++        if(indexCount>n8){
++            const bool partial=hit8 && mc->rows<mc->h;
++            if(partial){
++                const SDL_Rect area{0,0,mc->w,mc->rows};
++                SDL_SetGPUScissor(pass,&area);
++            }
++            SDL_DrawGPUIndexedPrimitives(pass,indexCount-n8,1,firstIndex,0,0);++calls;
++            if(partial){
++                SDL_BindGPUGraphicsPipeline(pass,direct10);
++                bindLightGrid(pass,f.lightGrid,lightFallback_,dev_);
++                SDL_BindGPUFragmentSamplers(pass,0,sb,13);
++                const SDL_Rect rest{0,mc->rows,mc->w,mc->h-mc->rows};
++                SDL_SetGPUScissor(pass,&rest);
++                SDL_DrawGPUIndexedPrimitives(pass,indexCount-n8,1,firstIndex,0,0);++calls;
++                const SDL_Rect full{0,0,mc->w,mc->h};
++                SDL_SetGPUScissor(pass,&full);
++                selected=direct10;
++            }
++        }
 +        if(n8){
 +            SDL_BindGPUGraphicsPipeline(pass,dark8[this]);
 +            SDL_PushGPUVertexUniformData(cmd,0,&vu,sizeof vu);

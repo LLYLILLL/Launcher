@@ -3,6 +3,7 @@ if(PROJECT_NAME STREQUAL "d2k" AND CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURC
   function(d2k_ko_renderer)
     set(ko "${CMAKE_SOURCE_DIR}/../work/renderer")
     target_include_directories(d2k_frontend BEFORE PUBLIC "${ko}")
+    target_include_directories(d2k_frontend PRIVATE "${CMAKE_SOURCE_DIR}/src/render3d")
     get_target_property(front d2k_frontend SOURCES)
     list(FILTER front EXCLUDE REGEX "(platform/(menu|session)|render3d/(shader_blobs|terrain_v2|models|camera3d|renderer3d|gpu|shroud_haze3d|ssao|ground_clutter)|render/(art_pack|soft_shroud|command_panel))[.]cpp$")
     set_property(TARGET d2k_frontend PROPERTY SOURCES ${front}

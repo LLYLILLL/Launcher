@@ -71,8 +71,8 @@
   },
   "load8": {
     "entry": "terrain3_fs",
-    "target": "vulkan1.1",
-    "digest": "41e93e86cb72f83836ab74921602818887263054ccac0c743bde258aee8418e1"
+    "target": "vulkan1.0",
+    "digest": "2dcb0e03e2751fa1f01e7bba606252875d0672c959de8078f92eedaa7a86bc68"
   },
   "save8": {
     "entry": "terrain3_fs",

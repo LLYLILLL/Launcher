@@ -1,6 +1,7 @@
 --- a/src/render/soft_shroud.cpp
 +++ b/src/render/soft_shroud.cpp
-@@ -1,3 +1,32 @@
+@@ -1,3 +1,33 @@
++#include <SDL3/SDL_stdinc.h>
 +#include <map>
 +#include <vector>
 +#include <cstdint>
@@ -33,11 +34,11 @@
  #include "render/soft_shroud.hpp"
  
  #include "game/world.hpp"
-@@ -150,6 +179,8 @@
+@@ -150,6 +180,8 @@
              px = out_.data();
          }
      }
-+    if(std::getenv("D2K_8_MESH") || std::getenv("D2K_8_FOG"))
++    if(SDL_getenv("D2K_8_MESH") || SDL_getenv("D2K_8_FOG"))
 +        d2k::render3d::q8::masks[this].update(px,tw,field_.height(),dirty,fresh);
      if (fresh) {  // a new texture: everything
          SDL_UpdateTexture(tex_, nullptr, px, tw * 4);

@@ -1,6 +1,20 @@
 --- a/src/render3d/gpu.cpp
 +++ b/src/render3d/gpu.cpp
-@@ -152,6 +152,12 @@
+@@ -93,6 +93,13 @@
+ void describeDevice(SDL_GPUDevice* dev, SDL_Window* window) {
+     const SDL_PropertiesID p = SDL_GetGPUDeviceProperties(dev);
+     const char* name = SDL_GetStringProperty(p, SDL_PROP_GPU_DEVICE_NAME_STRING, "?");
++    // Use the active device, independently of the launcher version. No subgroup feature is required.
++    if(SDL_strcmp(SDL_GetGPUDeviceDriver(dev),"vulkan")==0 && !SDL_getenv("D2K_KO_STOCK") && !SDL_getenv("D2K_DISABLE_OPT")){
++        for(auto key: {"D2K_8_MESH","D2K_8_FOG","D2K_8_SUN","D2K_8_INSTANCE","D2K_8_STATIC","D2K_9_LAND","D2K_9_ALL"}){
++            SDL_setenv_unsafe(key,"1",0);
++        }
++        SDL_Log("Q10 automatic Vulkan terrain and scene reuse");
++    }
+     const char* drvName = SDL_GetStringProperty(p, SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING, "?");
+     const char* drvVer = SDL_GetStringProperty(p, SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING, "?");
+     const char* drvInfo = SDL_GetStringProperty(p, SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING, "");
+@@ -152,6 +159,12 @@
      const bool aniso = features && !(only && std::strcmp(only, "clamp") == 0);
      SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, clamp);
      SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, aniso);
