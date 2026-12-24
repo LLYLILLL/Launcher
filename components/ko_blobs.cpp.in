@@ -1,0 +1,443 @@
+#include <cstring>
+#include "cv_haze3d_fs.inc"
+#include "cv_haze3dpuff_vs.inc"
+#include "cv_haze3dpuff_fs.inc"
+#include "cv_haze3dpfz_fs.inc"
+#include "cv_haze3dpuffc_fs.inc"
+#include "cv_ssao_fs.inc"
+#include "cv_ssaoblur_fs.inc"
+#include "cv_quad8.inc"
+#include "render3d/shader_blobs.hpp"
+
+#include "render3d/cinematic_msl.hpp"
+#include "render3d/clutter_msl.hpp"
+#include "render3d/haze_msl.hpp"
+#include "render3d/model_pbr_msl.hpp"
+#include "render3d/models_msl.hpp"
+#include "render3d/shaders_msl.hpp"
+#include "render3d/ssao_msl.hpp"
+#include "render3d/terrain_v2_msl.hpp"
+#include "render3d/terrain_v3_msl.hpp"
+
+#include <cstddef>
+#include "ko_shaders.inc"
+#include "align9_fs_spv.inc"
+
+#include "finish9_fs_spv.inc"
+
+#include "velocity9_fs_spv.inc"
+
+#include "velocity9_vs_spv.inc"
+
+#include "instance8.inc"
+
+#include "quad8.inc"
+
+#include "load8.inc"
+
+#include "save8.inc"
+
+#include "easu8.inc"
+
+#include "black8.inc"
+
+#include "earlyLand.inc"
+#include "earlyEdge.inc"
+#include "earlyOuter.inc"
+
+#include <cstring>
+#include <cstdlib>
+#include <initializer_list>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
+namespace d2k::render3d {
+
+namespace spirv {
+#include "render3d/shaders_spirv.inc"
+}
+#if defined(D2K_HAVE_DXIL)
+namespace dxil {
+#include "shaders_dxil.inc"  // generated (cmake/CompileShadersDXIL.cmake)
+}
+#endif
+
+namespace {
+
+struct Blob {
+    const unsigned char* code;
+    std::size_t size;
+};
+
+struct Entry {
+    const char* name;  // entry point (the same in every format)
+    SDL_GPUShaderStage stage;
+    const char* msl;   // MSL source holding it
+    Blob spirv;
+#if defined(D2K_HAVE_DXIL)
+    Blob dxil;
+#endif
+};
+
+#if defined(D2K_HAVE_DXIL)
+#define D2K_SHADER(id, stage, msl)                                                                     \
+    Entry { #id, stage, msl, {spirv::kSpirv_##id, sizeof spirv::kSpirv_##id}, {dxil::kDxil_##id, sizeof dxil::kDxil_##id} }
+#else
+#define D2K_SHADER(id, stage, msl) Entry { #id, stage, msl, {spirv::kSpirv_##id, sizeof spirv::kSpirv_##id} }
+#endif
+
+// terrain3_fs = everything of the designed terrain's source before its fragment function (the
+// shared structs, noise, anti-tiled sampling, shadows) + the faithful body.
+const char* terrain3Msl() {
+    static const std::string src = [] {
+        const char* head = msl::kTerrain2;
+        const char* cut = std::strstr(head, msl::kTerrain2Main);
+        return std::string(head, cut ? std::size_t(cut - head) : std::strlen(head)) + msl::kTerrain3Body + msl::kTerrain3Main;
+    }();
+    return src.c_str();
+}
+
+// model_pbr_fs = the model pass's source (structs, helpers, light block) + the PBR fragment function.
+const char* modelPbrMsl() {
+    static const std::string src = std::string(msl::kModel) + msl::kModelPbr;
+    return src.c_str();
+}
+
+// haze2d_fs / haze3d_fs = the shared storm look (uniforms, noise, hazePattern, the edge's hazeFront / hazeOver) + the
+// entry's own part.
+const char* haze2dMsl() {
+    static const std::string src = std::string(msl::kHazeCommon) + msl::kHaze2d;
+    return src.c_str();
+}
+const char* haze3dMsl() {
+    static const std::string src = std::string(msl::kHazeCommon) + msl::kHaze3d;
+    return src.c_str();
+}
+
+// haze3dmap_fs / haze3dvol_fs / haze3dcomp_fs = the same + the 3D pass's helpers + the volumetric storm.
+const char* haze3dVolMsl() {
+    static const std::string src = std::string(msl::kHazeCommon) + msl::kHaze3d + msl::kHaze3dVol;
+    return src.c_str();
+}
+
+// haze3dpuff_vs / _fs / haze3dpuffc_fs = the shared look + the 3D pass's helpers + the sand smoke.
+const char* haze3dPuffMsl() {
+    static const std::string src = std::string(msl::kHazeCommon) + msl::kHaze3d + msl::kHaze3dPuff;
+    return src.c_str();
+}
+
+const Entry& entryFor(ShaderId id) {
+    static const Entry kEntries[] = {
+        D2K_SHADER(terrain_vs, SDL_GPU_SHADERSTAGE_VERTEX, msl::kTerrain),
+        D2K_SHADER(terrain_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kTerrain),
+        D2K_SHADER(sprite_vs, SDL_GPU_SHADERSTAGE_VERTEX, msl::kSprite),
+        D2K_SHADER(sprite_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kSprite),
+        D2K_SHADER(model_vs, SDL_GPU_SHADERSTAGE_VERTEX, msl::kModel),
+        D2K_SHADER(model_shadow_vs, SDL_GPU_SHADERSTAGE_VERTEX, msl::kModel),
+        D2K_SHADER(model_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kModel),
+        D2K_SHADER(shadow_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kModel),
+        D2K_SHADER(terrain2_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kTerrain2),
+        D2K_SHADER(rock_vs, SDL_GPU_SHADERSTAGE_VERTEX, msl::kRock),
+        D2K_SHADER(rock_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kRock),
+        D2K_SHADER(depth_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kDepth),
+        D2K_SHADER(terrain3_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, terrain3Msl()),
+        D2K_SHADER(tonemap_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kTonemap),
+        D2K_SHADER(fx_vs, SDL_GPU_SHADERSTAGE_VERTEX, msl::kCinematic),
+        D2K_SHADER(fx_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kCinematic),
+        D2K_SHADER(fxc_vs, SDL_GPU_SHADERSTAGE_VERTEX, msl::kCinematic),
+        D2K_SHADER(fxc_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kCinematic),
+        D2K_SHADER(model_pbr_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, modelPbrMsl()),
+        D2K_SHADER(clutter_vs, SDL_GPU_SHADERSTAGE_VERTEX, msl::kClutter),
+        D2K_SHADER(clutter_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kClutter),
+        D2K_SHADER(ssao_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kSsao),
+        D2K_SHADER(ssaoblur_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kSsao),
+        D2K_SHADER(haze2d_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, haze2dMsl()),
+        D2K_SHADER(haze3d_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, haze3dMsl()),
+        D2K_SHADER(haze3dmap_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, haze3dVolMsl()),
+        D2K_SHADER(haze3dvol_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, haze3dVolMsl()),
+        D2K_SHADER(haze3dcomp_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, haze3dVolMsl()),
+        D2K_SHADER(haze3dres_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, haze3dVolMsl()),
+        D2K_SHADER(haze3dpuff_vs, SDL_GPU_SHADERSTAGE_VERTEX, haze3dPuffMsl()),
+        D2K_SHADER(haze3dpuff_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, haze3dPuffMsl()),
+        D2K_SHADER(haze3dpuffc_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, haze3dPuffMsl()),
+        D2K_SHADER(haze3dsm_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, haze3dPuffMsl()),
+        D2K_SHADER(haze3dpfz_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, haze3dPuffMsl()),
+        D2K_SHADER(silhouette_fs, SDL_GPU_SHADERSTAGE_FRAGMENT, msl::kModel),
+    };
+    return kEntries[static_cast<int>(id)];
+}
+#undef D2K_SHADER
+
+// The shaders createShader made (for liteTwin): what to build again. A released shader's entry stays until its address
+// is reused by a later createShader, which overwrites it (only live shaders are ever looked up).
+struct Made {
+    ShaderId id;
+    Uint32 samplers, uniforms, storage;
+    bool lite;
+};
+std::mutex gMadeMutex;
+std::unordered_map<SDL_GPUShader*, Made> gMade;
+bool gLite = [] {
+    const char* e = std::getenv("D2K_MSL_LITE");
+    return e && e[0] == '1';
+}();
+
+SDL_GPUShaderFormat pickFormat(SDL_GPUDevice* dev) {
+    const SDL_GPUShaderFormat have = dev ? SDL_GetGPUShaderFormats(dev) & builtShaderFormats() : 0;
+    for (SDL_GPUShaderFormat f : {SDL_GPU_SHADERFORMAT_MSL, SDL_GPU_SHADERFORMAT_DXIL, SDL_GPU_SHADERFORMAT_SPIRV})
+        if (have & f) return f;
+    return SDL_GPU_SHADERFORMAT_INVALID;
+}
+
+}  // namespace
+
+SDL_GPUShaderFormat builtShaderFormats() {
+    SDL_GPUShaderFormat f = SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_SPIRV;
+#if defined(D2K_HAVE_DXIL)
+    f |= SDL_GPU_SHADERFORMAT_DXIL;
+#endif
+    return f;
+}
+
+const char* builtinMslFor(const char* entry) {
+    for (int i = 0; i <= static_cast<int>(ShaderId::Haze3dPfzFs); ++i)
+        if (std::strcmp(entryFor(static_cast<ShaderId>(i)).name, entry) == 0) return entryFor(static_cast<ShaderId>(i)).msl;
+    return nullptr;
+}
+
+bool deviceHasShaders(SDL_GPUDevice* dev) { return pickFormat(dev) != SDL_GPU_SHADERFORMAT_INVALID; }
+
+bool mslLite() { return gLite; }
+
+bool enableMslLite(const char* why) {
+    if (gLite) return false;
+    gLite = true;
+    SDL_Log("3D: this GPU gets the lite MSL shader variants (%s)", why);
+    return true;
+}
+
+namespace {
+
+SDL_GPUShader* create(SDL_GPUDevice* dev, ShaderId id, Uint32 samplers, Uint32 uniforms, Uint32 storageBuffers, bool lite, bool stock=false, int inside=0) {
+    const Entry& e = entryFor(id);
+    const SDL_GPUShaderFormat format = pickFormat(dev);
+    std::string liteSrc;
+    SDL_GPUShaderCreateInfo ci{};
+    ci.entrypoint = e.name;
+    ci.format = format;
+    ci.stage = e.stage;
+    ci.num_samplers = samplers;
+    ci.num_uniform_buffers = uniforms;
+    ci.num_storage_buffers = storageBuffers;
+    if (format == SDL_GPU_SHADERFORMAT_MSL) {
+        ci.code = reinterpret_cast<const Uint8*>(e.msl);
+        ci.code_size = std::strlen(e.msl);
+        lite = lite && std::strstr(e.msl, "D2K_LITE");
+        if (lite) {
+            liteSrc = std::string("#define D2K_LITE 1\n") + e.msl;
+            ci.code = reinterpret_cast<const Uint8*>(liteSrc.c_str());
+            ci.code_size = liteSrc.size();
+        }
+    } else if (format == SDL_GPU_SHADERFORMAT_SPIRV) {
+        ci.code = e.spirv.code;
+        ci.code_size = e.spirv.size;
+#if defined(D2K_HAVE_DXIL)
+    } else if (format == SDL_GPU_SHADERFORMAT_DXIL) {
+        ci.code = e.dxil.code;
+        ci.code_size = e.dxil.size;
+#endif
+    } else {
+        SDL_Log("3D: no shader format for GPU driver %s", dev ? SDL_GetGPUDeviceDriver(dev) : "none");
+        return nullptr;
+    }
+
+    if(format==SDL_GPU_SHADERFORMAT_SPIRV){
+        if(std::strcmp(e.name,"haze3d_fs")==0){ci.code=cv_haze3d_fs;ci.code_size=sizeof(cv_haze3d_fs);}
+        if(std::strcmp(e.name,"haze3dpuff_vs")==0){ci.code=cv_haze3dpuff_vs;ci.code_size=sizeof(cv_haze3dpuff_vs);}
+        if(std::strcmp(e.name,"haze3dpuff_fs")==0){ci.code=cv_haze3dpuff_fs;ci.code_size=sizeof(cv_haze3dpuff_fs);}
+        if(std::strcmp(e.name,"haze3dpfz_fs")==0){ci.code=cv_haze3dpfz_fs;ci.code_size=sizeof(cv_haze3dpfz_fs);}
+        if(std::strcmp(e.name,"haze3dpuffc_fs")==0){ci.code=cv_haze3dpuffc_fs;ci.code_size=sizeof(cv_haze3dpuffc_fs);}
+        if(std::strcmp(e.name,"ssao_fs")==0){ci.code=cv_ssao_fs;ci.code_size=sizeof(cv_ssao_fs);}
+        if(std::strcmp(e.name,"ssaoblur_fs")==0){ci.code=cv_ssaoblur_fs;ci.code_size=sizeof(cv_ssaoblur_fs);}
+    }
+    SDL_GPUShader* s = nullptr;
+    if (inside) {
+        if (format != SDL_GPU_SHADERFORMAT_SPIRV || id != ShaderId::Terrain3Fs) return nullptr;
+
+        if(inside==6 || inside==7){
+            ci.code=inside==6?save8:load8;
+            ci.code_size=inside==6?sizeof(save8):sizeof(load8);
+            ci.num_samplers=13;ci.num_storage_textures=inside==6?0:3;
+            return SDL_CreateGPUShader(dev,&ci);
+        }
+        if(inside==5){
+            ci.code=black8; ci.code_size=sizeof(black8); return SDL_CreateGPUShader(dev,&ci);
+        }
+        if (inside >= 3) {
+            ci.code = inside == 3 ? koGrid_open : koGrid_fog;
+            ci.code_size = inside == 3 ? sizeof(koGrid_open) : sizeof(koGrid_fog);
+            if (inside == 4 && SDL_getenv("D2K_7_FAST")) {
+                ci.code = earlyLand;
+                ci.code_size = sizeof(earlyLand);
+                SDL_Log("Q7_mode earlyLand");
+            }
+            return SDL_CreateGPUShader(dev, &ci);
+        }
+        ci.code = inside == 1 ? koInside_open : koInside_fog;
+        ci.code_size = inside == 1 ? sizeof(koInside_open) : sizeof(koInside_fog);
+        return SDL_CreateGPUShader(dev, &ci);
+    }
+    const bool terrain = id == ShaderId::Terrain3Fs;
+    const bool clarity = id == ShaderId::TonemapFs && !SDL_getenv("D2K_KO_NO_CLARITY");
+    if (!stock && (terrain || clarity) && !SDL_getenv("D2K_KO_STOCK") &&
+        (format == SDL_GPU_SHADERFORMAT_SPIRV || format == SDL_GPU_SHADERFORMAT_DXIL)) {
+        SDL_GPUShaderCreateInfo fast = ci;
+        const bool vk = format == SDL_GPU_SHADERFORMAT_SPIRV;
+        if (terrain) {
+            fast.code = vk ? koSpv_terrain3_fs : koDxil_terrain3_fs;
+            fast.code_size = vk ? sizeof(koSpv_terrain3_fs) : sizeof(koDxil_terrain3_fs);
+            if (vk && SDL_getenv("D2K_7_FAST")) {
+                fast.code = earlyEdge;
+                fast.code_size = sizeof(earlyEdge);
+                SDL_Log("Q7_mode earlyEdge");
+            }
+            if (vk && SDL_getenv("D2K_7_FAST") && SDL_getenv("D2K_7_OUTER")) {
+                fast.code = earlyOuter;
+                fast.code_size = sizeof(earlyOuter);
+                SDL_Log("Q7_mode earlyOuter");
+            }
+        } else {
+            fast.code = vk ? koSpv_tonemap_fs : koDxil_tonemap_fs;
+            fast.code_size = vk ? sizeof(koSpv_tonemap_fs) : sizeof(koDxil_tonemap_fs);
+            if(vk && SDL_getenv("D2K_8_EASU")){
+                fast.code=easu8; fast.code_size=sizeof(easu8);
+                SDL_Log("Q8_EASU FP32 before HUD");
+            }
+        }
+        s = SDL_CreateGPUShader(dev, &fast);
+        if (s) SDL_Log("KO renderer: verified %s", e.name);
+        else SDL_Log("KO renderer: fallback %s %s", e.name, SDL_GetError());
+    }
+
+    if(id==ShaderId::Haze3dFs && format==SDL_GPU_SHADERFORMAT_SPIRV && SDL_getenv("D2K_7_FAST") && SDL_getenv("D2K_8_QUAD")){
+        auto ci8=ci;ci8.code=cv_quad8;ci8.code_size=sizeof(cv_quad8);
+        s=SDL_CreateGPUShader(dev,&ci8);
+        if(s)SDL_Log("Q8_fog quad");
+    }
+    if (!s) s = SDL_CreateGPUShader(dev, &ci);
+    if (!s) SDL_Log("3D: shader %s%s failed: %s", e.name, lite ? " (lite)" : "", SDL_GetError());
+    if (s && format == SDL_GPU_SHADERFORMAT_MSL) {
+        const std::lock_guard<std::mutex> lock(gMadeMutex);
+        gMade[s] = Made{id, samplers, uniforms, storageBuffers, lite};
+    }
+    return s;
+}
+
+}  // namespace
+
+
+SDL_GPUTexture* createGroundTable(SDL_GPUDevice* dev, int width, int height) {
+    constexpr auto fmt = SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;
+    constexpr auto usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    if (!SDL_GPUTextureSupportsFormat(dev, fmt, SDL_GPU_TEXTURETYPE_2D, usage)) return nullptr;
+    SDL_GPUShaderCreateInfo ci{};
+    ci.code = koTable;
+    ci.code_size = sizeof(koTable);
+    ci.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    ci.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+    ci.entrypoint = "ko_grid_fs";
+    auto* vs = createShader(dev, ShaderId::FxcVs, 0, 0);
+    auto* fs = SDL_CreateGPUShader(dev, &ci);
+    SDL_GPUColorTargetDescription ct{};
+    ct.format = fmt;
+    SDL_GPUGraphicsPipelineCreateInfo pi{};
+    pi.vertex_shader = vs;
+    pi.fragment_shader = fs;
+    pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    pi.rasterizer_state.enable_depth_clip = true;
+    pi.target_info.color_target_descriptions = &ct;
+    pi.target_info.num_color_targets = 1;
+    auto* pipe = vs && fs ? SDL_CreateGPUGraphicsPipeline(dev, &pi) : nullptr;
+    if (vs) SDL_ReleaseGPUShader(dev, vs);
+    if (fs) SDL_ReleaseGPUShader(dev, fs);
+    if (!pipe) return nullptr;
+    SDL_GPUTextureCreateInfo ti{};
+    ti.type = SDL_GPU_TEXTURETYPE_2D;
+    ti.format = fmt;
+    ti.usage = usage;
+    ti.width = Uint32(width);
+    ti.height = Uint32(height);
+    ti.layer_count_or_depth = ti.num_levels = 1;
+    auto* tex = SDL_CreateGPUTexture(dev, &ti);
+    auto* cmd = tex ? SDL_AcquireGPUCommandBuffer(dev) : nullptr;
+    SDL_GPUColorTargetInfo target{};
+    target.texture = tex;
+    target.load_op = SDL_GPU_LOADOP_DONT_CARE;
+    target.store_op = SDL_GPU_STOREOP_STORE;
+    auto* pass = cmd ? SDL_BeginGPURenderPass(cmd, &target, 1, nullptr) : nullptr;
+    bool ready = false;
+    if (pass) {
+        SDL_BindGPUGraphicsPipeline(pass, pipe);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+        ready = SDL_SubmitGPUCommandBuffer(cmd);
+    } else if (cmd) {
+        SDL_CancelGPUCommandBuffer(cmd);
+    }
+    SDL_ReleaseGPUGraphicsPipeline(dev, pipe);
+    if (!ready && tex) SDL_ReleaseGPUTexture(dev, tex);
+    return ready ? tex : nullptr;
+}
+SDL_GPUShader* createOpenTerrain(SDL_GPUDevice* dev, int inside) {
+    return create(dev, ShaderId::Terrain3Fs, 13, 3, 1, false, true, inside);
+}
+
+
+
+SDL_GPUShader* shader9(SDL_GPUDevice* dev,int id){
+    if(pickFormat(dev)!=SDL_GPU_SHADERFORMAT_SPIRV)return nullptr;
+    SDL_GPUShaderCreateInfo ci{};
+    ci.format=SDL_GPU_SHADERFORMAT_SPIRV;
+    ci.stage=id?SDL_GPU_SHADERSTAGE_FRAGMENT:SDL_GPU_SHADERSTAGE_VERTEX;
+    if(id==0){
+        ci.entrypoint="velocity9_vs";ci.code=velocity9_vs_spv;ci.code_size=sizeof(velocity9_vs_spv);
+        ci.num_storage_buffers=1;ci.num_uniform_buffers=1;
+    }else if(id==1){
+        ci.entrypoint="velocity9_fs";ci.code=velocity9_fs_spv;ci.code_size=sizeof(velocity9_fs_spv);
+    }else if(id==3){
+        ci.entrypoint="align9_fs";ci.code=align9_fs_spv;ci.code_size=sizeof(align9_fs_spv);
+        ci.num_samplers=3;ci.num_uniform_buffers=1;
+    }else{
+        ci.entrypoint="finish9_fs";ci.code=finish9_fs_spv;ci.code_size=sizeof(finish9_fs_spv);
+        ci.num_samplers=3;ci.num_uniform_buffers=1;
+    }
+    return SDL_CreateGPUShader(dev,&ci);
+}
+SDL_GPUShader* depthInstances8(SDL_GPUDevice* dev) {
+    if(pickFormat(dev)!=SDL_GPU_SHADERFORMAT_SPIRV || !SDL_getenv("D2K_8_INSTANCE"))return nullptr;
+    SDL_GPUShaderCreateInfo ci{};
+    ci.entrypoint="model_vs"; ci.format=SDL_GPU_SHADERFORMAT_SPIRV;
+    ci.stage=SDL_GPU_SHADERSTAGE_VERTEX; ci.num_storage_buffers=1;ci.num_uniform_buffers=1;
+    ci.code=instance8;ci.code_size=sizeof(instance8);
+    return SDL_CreateGPUShader(dev,&ci);
+}
+SDL_GPUShader* createShader(SDL_GPUDevice* dev, ShaderId id, Uint32 samplers, Uint32 uniforms, Uint32 storageBuffers) {
+    return create(dev, id, samplers, uniforms, storageBuffers, gLite);
+}
+
+SDL_GPUShader* liteTwin(SDL_GPUDevice* dev, SDL_GPUShader* shader) {
+    Made m{};
+    {
+        const std::lock_guard<std::mutex> lock(gMadeMutex);
+        const auto it = gMade.find(shader);
+        if (it == gMade.end() || it->second.lite) return nullptr;
+        m = it->second;
+    }
+    if (!std::strstr(entryFor(m.id).msl, "D2K_LITE")) return nullptr;
+    return create(dev, m.id, m.samplers, m.uniforms, m.storage, true);
+}
+
+}  // namespace d2k::render3d

@@ -1,0 +1,351 @@
+--- a/src/render3d/models.cpp
++++ b/src/render3d/models.cpp
+@@ -1,4 +1,29 @@
++#include <SDL3/SDL_gpu.h>
++#include "render3d/math3d.hpp"
++#include <map>
++#include <array>
++#include <vector>
++#include <algorithm>
++#include <numeric>
++#include <cstring>
++#include <cmath>
++#include <cstdint>
++namespace d2k::render3d {
++SDL_GPUShader* shader9(SDL_GPUDevice*,int);
++namespace mv9 {
++inline bool enabled(){ static const bool on=SDL_getenv("D2K_9_MOTION")!=nullptr;return on; }
++constexpr auto rawFmt=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;
++constexpr auto outputFmt=SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
++struct Request {
++    Mat4 prev;
++    Uint32 width,height;
++    bool valid;
++    unsigned draws=0,reused=0,posed=0,turrets=0,invalid=0;
++};
++inline thread_local Request* active=nullptr;
++}
++}
+ #include "render3d/models.hpp"
+ 
+ #include "render/decor_assets.hpp"
+ #include "render/decor_props.hpp"
+@@ -48,8 +73,38 @@
+ #include <thread>
+ #include <unordered_set>
+ 
+ namespace d2k::render3d {
++SDL_GPUShader* depthInstances8(SDL_GPUDevice*);
++static std::map<const void*,bool> depthBatch8;
++namespace mv9 {
++using Owner=std::array<Uint32,7>; // 종류, 가문, 슬롯, 생성 틱, 유형, 타일 또는 운송 상태
++using Key=std::pair<Owner,std::array<Uint32,4>>;
++struct Pose {float model[16],skin[4],drive[4];};
++struct Pair {Pose now,prior;};
++struct Block {Mat4 now,prior;float size[4];Pair p[20];};
++static_assert(sizeof(Block)==3984);
++struct Tracker {
++    std::vector<Owner> keys;
++    std::map<Key,Pose> prior,now;
++    std::vector<float> joints;
++    int offset=0,oldCount=0;
++    SDL_GPUGraphicsPipeline* pipe=nullptr;
++    SDL_GPUTextureFormat fmt=SDL_GPU_TEXTUREFORMAT_INVALID;
++    void tag(size_t index,Owner owner){
++        keys.resize(index+1);keys[index]=owner;
++    }
++    void palette(std::vector<float>& a){
++        offset=int(a.size()/16);oldCount=int(joints.size()/16);
++        std::vector<float> prev;prev.swap(joints);
++        joints.assign(a.begin(),a.end());
++        a.insert(a.end(),prev.begin(),prev.end());
++    }
++};
++static thread_local std::map<const void*,Tracker> tracked;
++}
++
++
+ 
+ namespace fs = std::filesystem;
+ 
+ namespace {
+@@ -506,8 +561,14 @@
+     countedGpuBuf_ = gpuBufBytes_;
+ }
+ 
+ ModelRenderer::~ModelRenderer() {
++    if(auto it=mv9::tracked.find(this);it!=mv9::tracked.end()){
++        if(it->second.pipe)SDL_ReleaseGPUGraphicsPipeline(dev_,it->second.pipe);
++        mv9::tracked.erase(it);
++    }
++
++    depthBatch8.erase(this);
+     releaseGpu();
+     models_.clear();
+     account();
+     if (dev_) {
+@@ -2432,8 +2493,10 @@
+     return success && vb_ && ib_;
+ }
+ 
+ void ModelRenderer::prepare(SDL_GPUDevice* dev, SDL_GPUCommandBuffer* cmd, const ModelFrame& f) {
++    if(mv9::enabled())mv9::tracked[this].keys.clear();
++
+     draws_.clear();
+     if (!active() || !ensurePipelines(dev, f)) return;
+     // Types that appeared since (pending, docs/memory.md): read now, uploaded below as a page of their own.
+     if (f.world) loadPending(*f.world, f.breaches);
+@@ -2444,8 +2507,9 @@
+     const Uint64 t0 = SDL_GetTicksNS();
+     const std::size_t cached = poseCache_.size();
+     collect(f);
+     sortDraws();
++    if(mv9::enabled())mv9::tracked[this].palette(paletteData_);
+     uploadPalette(cmd);
+     // D2K_ANIM_STATS=1: animation cost, logged every 120 frames (docs/3d-models.md "Animation").
+     static const bool stats = [] {
+         const char* e = std::getenv("D2K_ANIM_STATS");
+@@ -3041,8 +3105,10 @@
+     if (silOn_ && sideIdx == silSide_ && !flying && !d.shadowOnly && d.alpha >= 1 && !silNear_.empty()) {
+         const int cx = u.posX >> 21, cy = u.posY >> 21;
+         d.silhouette = w.inBounds(cx, cy) && silNear_[std::size_t(cy * silNearW_ + cx)] != 0;
+     }
++
++    if(mv9::enabled())mv9::tracked[this].tag(draws_.size(),{1,Uint32(sideIdx),Uint32(u.index),Uint32(u.bornTick),Uint32(type),Uint32(flying),Uint32(u.type)});
+     draws_.push_back(d);
+     if (beat && !d.shadowOnly)  // the faint wings at both stroke ends: the beat reads as a blur at 60 fps instead of strobing
+         for (int e = 0; e < 2; ++e) {
+             Draw gd = d;
+@@ -4003,8 +4069,9 @@
+                     d.walk[2] = float(m);
+                     d.walk[3] = groundY + 1.25f;  // its floor (lifted 0.75 px) stays an ordinary part
+                     walkers.push_back({b.tileX, b.tileY, m, draws_.size()});
+                 }
++            if(mv9::enabled())mv9::tracked[this].tag(draws_.size(),{2,Uint32(si),Uint32(bi),Uint32(b.buildupTick),Uint32(b.type),Uint32(b.tileX),Uint32(b.tileY)});
+             draws_.push_back(d);
+         };
+         // Fog of war fades (render/fog_fade.hpp; not in the 2D machinery sheets: MapRenderer fades those tiles itself).
+         const render::FogFade* fogFade = machineryOnly_ ? nullptr : render::currentFogFade();
+@@ -4613,16 +4680,27 @@
+     auto pbrMaps = [&](const Draw& d) {
+         const GpuModel& g = gpu_[std::size_t(d.model)];
+         return g.pbrTex && g.nrmTex && pbrPipe_ && pbrOpaquePipe_;
+     };
+-    std::stable_sort(draws_.begin(), draws_.end(), [&](const Draw& a, const Draw& b) {
++    auto order = [&](const Draw& a, const Draw& b) {
+         const int ga = drawGroup(a), gb = drawGroup(b);
+         if (ga != gb) return ga < gb;
+         if (ga != 0) return false;
+         const bool pa = pbrMaps(a), pb = pbrMaps(b);
+         if (pa != pb) return pa < pb;
+         return a.model < b.model;
+-    });
++    };
++    if(!mv9::enabled()){std::stable_sort(draws_.begin(),draws_.end(),order);return;}
++    auto& t=mv9::tracked[this];
++    t.keys.resize(draws_.size());
++    std::vector<size_t> index(draws_.size());
++    std::iota(index.begin(),index.end(),size_t(0));
++    std::stable_sort(index.begin(),index.end(),[&](size_t i,size_t j){return order(draws_[i],draws_[j]);});
++    std::vector<Draw> sorted;sorted.reserve(index.size());
++    std::vector<mv9::Owner> tags;tags.reserve(index.size());
++    for(auto k:index){sorted.push_back(draws_[k]);tags.push_back(t.keys[k]);}
++    draws_.swap(sorted);t.keys.swap(tags);
++
+ }
+ 
+ int ModelRenderer::draw(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, const ModelFrame& f) {
+     {  // dynamic point lights (fragment uniform buffer 1 of model_fs)
+@@ -4989,16 +5067,109 @@
+ 
+ // The meshes as casters of the sun shadow map (docs/3d-mode.md "Sun shadows"): depth only,
+ // opaque models only (stealthed ones cast nothing).
+ int ModelRenderer::drawShadowDepth(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, const ModelFrame& f) {
++    // 별도의 단일 샘플 깊이 표면에 현재 프레임의 불투명 모델을 그린다.
++    if(mv9::active){
++        auto& info=*mv9::active;
++        auto& t=mv9::tracked[this];
++        t.now.clear();
++        if(draws_.empty() || pages_.empty() || !meshPipe_ || !dev_ || !palette_){
++            t.prior.clear();return 0;
++        }
++        if(!t.pipe || t.fmt!=f.shadowFormat){
++            if(t.pipe)SDL_ReleaseGPUGraphicsPipeline(dev_,t.pipe);
++            t.pipe=nullptr;t.fmt=f.shadowFormat;
++            auto* vs=shader9(dev_,0);
++            auto* fs=shader9(dev_,1);
++            if(vs && fs){
++                const VertexLayout layout;
++                SDL_GPUGraphicsPipelineCreateInfo pi{};
++                pi.vertex_shader=vs;pi.fragment_shader=fs;
++                pi.vertex_input_state=layout.state();
++                pi.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++                pi.rasterizer_state.fill_mode=SDL_GPU_FILLMODE_FILL;
++                pi.rasterizer_state.cull_mode=SDL_GPU_CULLMODE_NONE;
++                pi.rasterizer_state.enable_depth_clip=gpuDepthClip();
++                pi.depth_stencil_state.enable_depth_test=true;
++                pi.depth_stencil_state.enable_depth_write=true;
++                pi.depth_stencil_state.compare_op=SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
++                SDL_GPUColorTargetDescription color{};color.format=mv9::rawFmt;
++                pi.target_info.num_color_targets=1;pi.target_info.color_target_descriptions=&color;
++                pi.target_info.depth_stencil_format=f.shadowFormat;pi.target_info.has_depth_stencil_target=true;
++                t.pipe=createPipeline(dev_,pi,"motion models");
++            }
++            if(vs)SDL_ReleaseGPUShader(dev_,vs);
++            if(fs)SDL_ReleaseGPUShader(dev_,fs);
++        }
++        if(!t.pipe){t.prior.clear();return -1;}
++        SDL_BindGPUGraphicsPipeline(pass,t.pipe);
++        SDL_BindGPUVertexStorageBuffers(pass,0,&palette_,1);
++        mv9::Block block{};
++        block.now=f.lightViewProj;block.prior=info.prev;
++        block.size[0]=float(info.width);block.size[1]=float(info.height);
++        SDL_GPUBufferBinding vb{},ib{};
++        Uint32 first=0,count=0,n=0;
++        int calls=0;
++        auto flush=[&]{
++            if(!n)return;
++            SDL_PushGPUVertexUniformData(cmd,0,&block,Uint32(offsetof(mv9::Block,p)+n*sizeof(mv9::Pair)));
++            SDL_DrawGPUIndexedPrimitives(pass,count,n,first,0,0);n=0;++calls;
++        };
++        for(size_t k=0;k<draws_.size();k++){
++            const auto& d=draws_[k];
++            if(d.alpha<1 || d.shadowOnly || d.ghost)continue;
++            const auto& g=gpu_[size_t(d.model)];
++            if(!g.vb || !g.ib)continue;
++            if(g.vb!=vb.buffer || g.ib!=ib.buffer){
++                flush();vb.buffer=g.vb;ib.buffer=g.ib;
++                SDL_BindGPUVertexBuffers(pass,0,&vb,1);
++                SDL_BindGPUIndexBuffer(pass,&ib,SDL_GPU_INDEXELEMENTSIZE_32BIT);
++            }
++            auto part=[&](const Range& r,Uint32 kind,bool turret){
++                if(!r.count)return;
++                if(first!=r.first || count!=r.count || n==20)flush();
++                first=r.first;count=r.count;
++                auto& pair=block.p[n++];
++                auto& p=pair.now;p={};
++                auto& model=turret?d.turretM:d.bodyM;
++                std::memcpy(p.model,model.m,sizeof p.model);
++                p.skin[0]=turret?-1.f:float(d.palette);
++                for(int j=0;j<3;j++){p.skin[j+1]=d.unfold[j];p.drive[j]=turret?0.f:d.drive[j];}
++                mv9::Owner owner=k<t.keys.size()?t.keys[k]:mv9::Owner{};
++                mv9::Key key{owner,{kind,Uint32(d.model),first,count}};
++                bool unique=owner[0] && t.now.emplace(key,p).second;
++                auto it=t.prior.find(key);
++                bool valid=info.valid && unique && it!=t.prior.end();
++                if(valid){
++                    auto& old=it->second;
++                    valid=(p.skin[0]<0)==(old.skin[0]<0) && old.skin[0]<float(t.oldCount)
++                        && std::abs(p.model[12]-old.model[12])<100 && std::abs(p.model[14]-old.model[14])<100;
++                }
++                pair.prior=valid?it->second:p;
++                if(valid && pair.prior.skin[0]>=0)pair.prior.skin[0]+=float(t.offset);
++                pair.prior.drive[3]=!valid?-1.f:turret?3.f:p.skin[0]>=0?2.f:1.f;
++                ++info.draws;
++                if(valid){++info.reused;info.posed+=p.skin[0]>=0;info.turrets+=turret;}else ++info.invalid;
++            };
++            bool onTurret=g.houseOnTurret && d.turret;
++            if(d.parts&1)part(d.piece.count?d.piece:d.lod?g.lodBody:d.bodyPose>=0?g.bodyPoses[size_t(d.bodyPose)]:g.body,0,false);
++            if(!d.piece.count && (d.parts&(onTurret?2:1)))part(d.lod?g.lodHouse:g.house,1,onTurret);
++            if(d.turret && (d.parts&2))part(d.lod?g.lodTurret:g.turret,2,true);
++        }
++        flush();t.prior.swap(t.now);return calls;
++    }
++
+     if (draws_.empty() || pages_.empty() || !meshPipe_ || !dev_ || !palette_) return 0;
+     if (!depthPipe_ || depthPipeFmt_ != f.shadowFormat) {
+         for (SDL_GPUGraphicsPipeline** p : {&depthPipe_, &viewDepthPipe_}) {
+             if (*p) SDL_ReleaseGPUGraphicsPipeline(dev_, *p);
+             *p = nullptr;
+         }
+         depthPipeFmt_ = f.shadowFormat;
+-        SDL_GPUShader* vs = createShader(dev_, ShaderId::ModelVs, 0, 1, 1);
++        SDL_GPUShader* vs=depthInstances8(dev_);
++        depthBatch8[this]=vs!=nullptr;
++        if(!vs)vs=createShader(dev_,ShaderId::ModelVs,0,1,1);
+         SDL_GPUShader* fs = createShader(dev_, ShaderId::DepthFs, 0, 0);
+         if (vs && fs) {
+             SDL_GPUGraphicsPipelineCreateInfo pi{};
+             pi.vertex_shader = vs;
+@@ -5035,26 +5206,61 @@
+     SDL_GPUBufferBinding vb{pages_.front().vb, 0}, ib{pages_.front().ib, 0};
+     SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+     SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+     SDL_BindGPUVertexStorageBuffers(pass, 0, &palette_, 1);
++
++    const bool batch=depthBatch8[this];
++    struct Item8 {Uint32 first,count;ModelVU u;};
++    struct Entry8 {float model[16],skin[4],drive[4];};
++    struct Block8 {float vp[16]; Entry8 items[42];};
++    // SDL 3.4.20의 Vulkan 디스크립터 하나는 4096바이트다. 공통 투영행렬은 한 번만 올린다.
++    static_assert(sizeof(Entry8)==96 && sizeof(Block8)==4096);
++    static thread_local std::vector<Item8> pending;
++    pending.clear();
++    int calls=0,submitted=0;
++    auto flush=[&]{
++        if(pending.empty())return;
++        submitted+=int(pending.size());
++        // 깊이만 기록하는 단일 페이지 내부다. 색상과 투명도 순서는 원래 그리기를 따른다.
++        std::sort(pending.begin(),pending.end(),[](const Item8& a,const Item8& b){
++            return a.first!=b.first ? a.first<b.first : a.count<b.count;
++        });
++        for(std::size_t i=0;i<pending.size();){
++            Block8 block;std::memcpy(block.vp,f.lightViewProj.m,sizeof block.vp);
++            auto& r=pending[i];
++            Uint32 n=0;
++            do {
++                const auto& in=pending[i++].u;auto& dst=block.items[n++];
++                std::memcpy(dst.model,in.model,sizeof dst.model);
++                std::memcpy(dst.skin,in.skin,sizeof dst.skin);
++                std::memcpy(dst.drive,in.drive,sizeof dst.drive);
++            }
++            while(n<42 && i<pending.size() && pending[i].first==r.first && pending[i].count==r.count);
++            SDL_PushGPUVertexUniformData(cmd,0,&block,Uint32(sizeof block.vp+n*sizeof(Entry8)));
++            SDL_DrawGPUIndexedPrimitives(pass,r.count,n,r.first,0,0);
++            ++calls;
++        }
++        pending.clear();
++    };
+     auto usePage = [&](const GpuModel& g) {
+         if (!g.vb || g.vb == vb.buffer) return;
++        if(batch)flush();
+         vb.buffer = g.vb;
+         ib.buffer = g.ib;
+         SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+         SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+     };
+     ModelVU vu;
+     std::memcpy(vu.viewProj, f.lightViewProj.m, sizeof vu.viewProj);
+-    int calls = 0;
+     auto drawRange = [&](const Range& r, const Mat4& m, int palette, const float* unfold = nullptr, const float* drive = nullptr) {
+         if (!r.count) return;
+         std::memcpy(vu.model, m.m, sizeof vu.model);
+         for (int k = 0; k < 3; ++k) vu.drive[k] = drive ? drive[k] : 0.0f;
+         vu.skin[0] = float(palette);
+         vu.skin[1] = unfold ? unfold[0] : 0.0f;  // drop-in unfold (model_vs)
+         vu.skin[2] = unfold ? unfold[1] : 0.0f;
+         vu.skin[3] = unfold ? unfold[2] : 0.0f;  // Assemble progress 1 + p (model_vs)
++        if(batch){pending.push_back({r.first,r.count,vu});return;}
+         SDL_PushGPUVertexUniformData(cmd, 0, &vu, sizeof vu);
+         SDL_DrawGPUIndexedPrimitives(pass, r.count, 1, r.first, 0, 0);
+         ++calls;
+     };
+@@ -5075,8 +5281,18 @@
+             drawRange(d.lod ? g.lodHouse : g.house, houseOnTurret ? turret : body, houseOnTurret ? -1 : d.palette, d.unfold,
+                       houseOnTurret ? nullptr : d.drive);
+         if (d.turret && (d.parts & 2)) drawRange(d.lod ? g.lodTurret : g.turret, turret, -1, d.unfold);
+     }
++
++    if(batch){
++        flush();
++        static int maxCount[2]={};
++        auto& lim=maxCount[int(f.depthBias)];
++        if(submitted>=lim+10 && submitted>calls){
++            lim=submitted;
++            SDL_Log("Q8_depth sun %d submitted %d issued %d",int(f.depthBias),submitted,calls);
++        }
++    }
+     return calls;
+ }
+ 
+ }  // namespace d2k::render3d

@@ -1,0 +1,45 @@
+# 소스와 호환 조건
+
+이 프로젝트는 기존 휴대용 한국어판 전용입니다. OpenD2K와 GruntMods의 공식 제품이 아니며 양측의 설치 관리자나 업데이트 서비스를 변경하지 않습니다. 호환 대상은 Windows x64, OpenD2K 0.0.7과 GruntMods 1.6.7 자료를 갖춘 6번 휴대용 설치본입니다. 임의로 수정한 원본 자료는 파일 검사에서 거부될 수 있습니다.
+
+## 런처
+
+`tools/UpdateCenter.cs`는 창과 서명 확인을 담당합니다. `tools/portable.py`는 별도 설치 폴더에 검증된 파일을 준비하고 실제 실행 결과에 따라 활성 버전을 결정합니다. `tools/github_channel.py`는 이 저장소의 정식 배포 하나에서 두 파일을 찾습니다. 새로 컴파일한 관리 도구는 이 주소만 사용합니다.
+
+기존 6번 도구의 최신 버전 확인은 한국어 패치 배포 경로에 고정되어 있습니다. 이를 위해 같은 서명 파일을 해당 경로에도 제공합니다. 기존 파일 이름과 태그는 구버전 호환에 필요합니다. 관리 프로그램과 원본 설치는 패치 대상에 포함되지 않습니다.
+
+관리 창은 .NET Framework 4.8의 C# 컴파일러로 빌드할 수 있습니다. 검증 대상과 배포 원본을 분리하려면 별도 작업 사본을 사용하십시오.
+
+```powershell
+New-Item -ItemType Directory -Path build -Force | Out-Null
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /codepage:65001 /out:build\UpdateCenter.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll tools\UpdateCenter.cs
+```
+
+관리 창은 `.local/portable/UpdateCenter.exe`에서 폴더 내 Python 3.13과 루트의 `tools`를 사용합니다. 내장 Python의 모듈 검색 경로에 `../../../tools`가 필요합니다. 공개키는 `tools/release-public.xml`에 있습니다. 배포자 전용 서명키는 제공하지 않습니다.
+
+## 7번 실행 모듈 재현
+
+엔진 변경분은 [기준 소스](https://github.com/OpenD2K/opend2k/tree/b46ca2504b9ae0bc8c8cc1977cd97715ada5a1b2)와 [한국어 소스](https://github.com/LLYLILLL/OpenD2K-Korean/tree/ko-7)에 적용합니다. 원본 저작권과 [GPL 라이선스](LICENSE), [추가 허가](LICENSE-EXCEPTION.md)를 따릅니다. 원작 게임 자료와 별도 에셋은 각 권리자의 자료입니다.
+
+Windows x64, PowerShell 7, Visual Studio 18 C++ Build Tools, Windows SDK와 dxc, CMake, Ninja, Git을 사용합니다. 다음은 개발용 작업 폴더를 준비하는 예입니다.
+
+```powershell
+git clone --branch ko-7 https://github.com/LLYLILLL/OpenD2K-Korean.git build-ko
+git clone --branch render-7 https://github.com/LLYLILLL/Launcher.git launcher-src
+Copy-Item launcher-src/components build-ko/ -Recurse
+Copy-Item launcher-src/tools/Build-Renderer.ps1,launcher-src/tools/generate_renderer.py,launcher-src/tools/generate_view.py build-ko/tools/
+Copy-Item launcher-src/cmake/Renderer.cmake build-ko/cmake/
+Set-Location build-ko
+git -c core.autocrlf=true clone --branch v0.0.7 --depth 1 https://github.com/OpenD2K/opend2k.git .local/upstream
+git -C .local/upstream rev-parse HEAD
+```
+
+기준 커밋은 `b46ca2504b9ae0bc8c8cc1977cd97715ada5a1b2`입니다. 기준 소스의 파일 지문에는 Windows 줄바꿈이 포함됩니다. 별도로 준비한 다음 항목이 있어야 합니다.
+
+| 위치 | 항목 |
+| --- | --- |
+| `.local/portable/` | 호환되는 휴대용 설치 자료와 내장 Python 3.13 |
+| `.local/SDL3-3.4.20/` | SDL 3.4.20 소스 트리 |
+| `.local/tooling/glslang-16.6.0/bin/glslang.exe` | glslang 16.6.0 |
+
+`./tools/Build-Renderer.ps1`을 실행합니다. 패치는 별도 작업 폴더의 파일에만 적용됩니다. 생성된 실행 파일은 `.local/work/ko007/release/d2k-ko.exe`입니다. 직접 빌드한 실행 파일에는 배포 서명이 없습니다. 기존 설치의 서명 검사를 해제하지 마십시오.

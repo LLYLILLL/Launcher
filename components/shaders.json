@@ -1,0 +1,107 @@
+{
+  "cv_haze3d_fs": {
+    "entry": "haze3d_fs",
+    "target": "vulkan1.0",
+    "digest": "68094351240c6b3f9893e90a1d7249757407bbb15b653082b1446abb58a5031d"
+  },
+  "cv_haze3dpuff_vs": {
+    "entry": "haze3dpuff_vs",
+    "target": "vulkan1.0",
+    "digest": "e24872625f2111c71c07649565546c40279ee8787079c3c1fd888a482e573126"
+  },
+  "cv_haze3dpuff_fs": {
+    "entry": "haze3dpuff_fs",
+    "target": "vulkan1.0",
+    "digest": "e590a0cbaa19f937e27da015dedf67e92030a4419e75819f1a5c50d889884af8"
+  },
+  "cv_haze3dpfz_fs": {
+    "entry": "haze3dpfz_fs",
+    "target": "vulkan1.0",
+    "digest": "d229baa22bceda667d1a824c0a802fbd95cc0f048edce2b10c31fbe8d200eaa0"
+  },
+  "cv_haze3dpuffc_fs": {
+    "entry": "haze3dpuffc_fs",
+    "target": "vulkan1.0",
+    "digest": "17002f6c8d78f1ea59442e23c7105c62e290aeb3387974f7e77457c46392ec77"
+  },
+  "cv_ssao_fs": {
+    "entry": "ssao_fs",
+    "target": "vulkan1.0",
+    "digest": "c02d58b4e9bd6b0fc2ddfd383424ff4110f9d33bc8d122c6717b8b01cb1b7798"
+  },
+  "cv_ssaoblur_fs": {
+    "entry": "ssaoblur_fs",
+    "target": "vulkan1.0",
+    "digest": "d29a30ba6f0b7959bfeb0244260f2e815f6cb83f4fbc96c60d9d97e9f24bfb84"
+  },
+  "cv_quad8": {
+    "entry": "haze3d_fs",
+    "target": "vulkan1.1",
+    "digest": "6ca550e3df47ef383c9bfa9ae0706b794b583235ded0f7cef3808c1f5f5c8cca"
+  },
+  "align9_fs_spv": {
+    "entry": "align9_fs",
+    "target": "vulkan1.0",
+    "digest": "95270a49167be02243e52c42db61738c0d7b684334e58a3ad89db29205f5c17d"
+  },
+  "finish9_fs_spv": {
+    "entry": "finish9_fs",
+    "target": "vulkan1.0",
+    "digest": "7a35e4ccf66012f58bbf9764633e8425725e31cb4d34a044a87da5ef7d8b5546"
+  },
+  "velocity9_fs_spv": {
+    "entry": "velocity9_fs",
+    "target": "vulkan1.0",
+    "digest": "80fab92e27cdd0db9bf0c741fa513b9d77cd957b80f097c94a9a55fe6f984d63"
+  },
+  "velocity9_vs_spv": {
+    "entry": "velocity9_vs",
+    "target": "vulkan1.0",
+    "digest": "f043d9366676dbe8a44886b2710b57082e2556d90be28ff490220b250a18e9b5"
+  },
+  "instance8": {
+    "entry": "model_vs",
+    "target": "vulkan1.0",
+    "digest": "88f8192c8a9759512d32967a121db6efc63efbe64946abb21509325abf9c35ea"
+  },
+  "quad8": {
+    "entry": "haze3d_fs",
+    "target": "vulkan1.1",
+    "digest": "c12b8dd69c381064dc64cca981091d4c680989f37b09c4683b8f0034fea6d0d8"
+  },
+  "load8": {
+    "entry": "terrain3_fs",
+    "target": "vulkan1.1",
+    "digest": "41e93e86cb72f83836ab74921602818887263054ccac0c743bde258aee8418e1"
+  },
+  "save8": {
+    "entry": "terrain3_fs",
+    "target": "vulkan1.0",
+    "digest": "cf5eb1e239e5c9a18efa8845f0a390c3f0f5bfbc5b5fb83187ea036e306b0c05"
+  },
+  "easu8": {
+    "entry": "tonemap_fs",
+    "target": "vulkan1.0",
+    "digest": "ecad73e2ead0771b5b2f9211aa631ec30078cad390122c2974720785e7e6ac0a"
+  },
+  "black8": {
+    "entry": "terrain3_fs",
+    "target": "vulkan1.0",
+    "digest": "d760c2c6ff9675a73d0297f7ce2b7d2b802dfb371a8eeb314f38de17b1992133"
+  },
+  "earlyLand": {
+    "entry": "terrain3_fs",
+    "target": "vulkan1.1",
+    "digest": "0c6cea9ba50ea1328d6434bb603732a30b739154a5f08b8b816ec15a99c5064d"
+  },
+  "earlyEdge": {
+    "entry": "terrain3_fs",
+    "target": "vulkan1.1",
+    "digest": "80710fdc676d4f51bebd36c268dca114fbffc6916803b8394151e328a7c2df52"
+  },
+  "earlyOuter": {
+    "entry": "terrain3_fs",
+    "target": "vulkan1.1",
+    "digest": "9442fadd7345fdc3ce1de7c22d0488020cd8872b3cc53b7b2df15a4e6660aa21"
+  }
+}

@@ -1,0 +1,163 @@
+--- a/src/render3d/shroud_haze3d.cpp
++++ b/src/render3d/shroud_haze3d.cpp
+@@ -1,3 +1,42 @@
++#include <cmath>
++namespace d2k::ko_camera {extern thread_local bool projecting;}
++namespace {
++float cvX(float x,float d){return d2k::ko_camera::projecting ? -x*d : x;}
++float cvY(float y,float d,float fy){return d2k::ko_camera::projecting ? y*d/(-fy) : y;}
++}
++#include <map>
++#include <vector>
++#include <cstdint>
++namespace d2k::render3d::q8 {
++struct Mask8 {
++    std::vector<unsigned char> alpha;
++    int w=0,h=0;
++    unsigned long long binary=0,change=0;
++    template<class Dirty> void update(const std::uint32_t* data,int tw,int th,const Dirty& dirty,bool fresh){
++        bool rebuild=fresh||w!=tw||h!=th, b=rebuild, delta=rebuild;
++        w=tw;h=th;
++        auto block=[&](int x,int y,int a,int z){
++            for(int j=y;j<z;++j)for(int i=x;i<a;++i){
++                int k=j*w+i;
++                unsigned char val=static_cast<unsigned char>(data[k]>>24);
++                b|=(alpha[k]==255)!=(val==255);
++                delta|=val!=alpha[k];
++                alpha[k]=val;
++            }
++        };
++        if(rebuild){alpha.resize(w*h); block(0,0,w,h);}
++        else for(auto& r:dirty)block(r.x0,r.y0,r.x1,r.y1);
++        if(b)++binary;
++        if(delta)++change;
++    }
++};
++inline thread_local std::map<const void*,Mask8> masks;
++inline thread_local unsigned int tail=0;
++}
++
++namespace d2k::render3d::q8 {
++    inline thread_local const Mask8* fog=nullptr;
++}
+ #include "render3d/shroud_haze3d.hpp"
+ 
+ #include "render3d/gpu.hpp"
+@@ -10,6 +49,42 @@
+ #include <vector>
+ 
+ namespace d2k::render3d {
++struct History8 {
++    const void* source=nullptr;
++    std::vector<unsigned char> prior;
++    int x0=0,y0=0,x1=0,y1=0,init=0,partial=0,skipped=0;
++    unsigned long long last=0;
++    SDL_Rect region(bool reset,int w,int h){
++        auto* a=q8::fog;
++        if(!a || a->w!=w || a->h!=h){init=0;return {0,0,w,h};}
++        if(reset || !init || source!=a){
++            x0=w;y0=h;x1=y1=0;
++            prior=a->alpha;last=a->change;
++            source=a;init=1;
++            return {0,0,w,h};
++        }
++        // 마지막 초기화 이후 변화가 있었던 모든 지점을 유지한다. 보간이 끝나는 시간을 추측하지 않는다.
++        if(last!=a->change){
++            for(int y=0;y<h;++y)for(int x=0;x<w;++x){
++                int k=y*w+x;
++                if(prior[k]==a->alpha[k])continue;
++                prior[k]=a->alpha[k];
++                x0=std::min(x0,x);y0=std::min(y0,y);
++                x1=std::max(x1,x+1);y1=std::max(y1,y+1);
++            }
++            last=a->change;
++        }
++        if(init==1){init=2;return {0,0,w,h};}
++        if(x1<=x0 || y1<=y0){
++            if(!skipped++)SDL_Log("Q8_fog stable %dx%d",w,h);
++            return {};
++        }
++        if(!partial++)SDL_Log("Q8_fog changed %dx%d of %dx%d",x1-x0,y1-y0,w,h);
++        return {x0,y0,x1-x0,y1-y0};
++    }
++};
++static std::map<const void*,History8> history8;
++
+ 
+ namespace {
+ // Fragment uniform buffer 1 of haze3d_fs (Haze3U in render3d/haze_msl.hpp / shaders.hlsl).
+@@ -92,6 +167,7 @@
+ }  // namespace
+ 
+ ShroudHaze3D::~ShroudHaze3D() {
++    history8.erase(this);
+     for (SDL_GPUGraphicsPipeline* p : {pipe_, mapPipe_, volPipe_, compPipe_, resPipe_, puffPipe_, puffCompPipe_, smPipe_, zloPipe_})
+         if (p) SDL_ReleaseGPUGraphicsPipeline(dev_, p);
+     for (SDL_GPUTexture* t : {dust_, vol_, noise3d_, height_, hist_[0].tex[0], hist_[0].tex[1], hist_[1].tex[0], hist_[1].tex[1], puffAccum_, puffReveal_, smooth_[0], smooth_[1], depthFull_, puffZlo_})
+@@ -206,8 +282,8 @@
+                         SDL_GPUTexture* mask, const render::HazeLook& look, const View& v, SDL_GPUTexture* eased) {
+     if (!scene || !depth || !mask || !ready(sceneFmt)) return false;
+     const Haze3FU u{{v.eye.x, v.eye.y, v.eye.z, v.planeY},
+-                    {v.fwd.x, v.fwd.y, v.fwd.z, v.tanX},
+-                    {v.right.x, v.right.y, v.right.z, v.tanY},
++                    {v.fwd.x, v.fwd.y, v.fwd.z, cvX(v.tanX,v.camDist)},
++                    {v.right.x, v.right.y, v.right.z, cvY(v.tanY,v.camDist,v.fwd.y)},
+                     {v.up.x, v.up.y, v.up.z, v.zNear},
+                     {v.viewW, v.viewH, v.zFar, v.depthScale},
+                     {1.0f / v.depthTexW, 1.0f / v.depthTexH, v.voidDark, v.edgeFade ? 1.0f : 0.0f},
+@@ -486,8 +562,8 @@
+     hs.prevEye[0] = v.eye.x, hs.prevEye[1] = v.eye.y, hs.prevEye[2] = v.eye.z;
+     hs.prevFwd = v.fwd, hs.prevRight = v.right, hs.prevUp = v.up, hs.prevTanX = v.tanX, hs.prevTanY = v.tanY, hs.prevShift = v.ndcShiftX;
+     Haze3FU u{{v.eye.x, float(eyeRel), v.eye.z, 0.0f},
+-              {v.fwd.x, v.fwd.y, v.fwd.z, v.tanX},
+-              {v.right.x, v.right.y, v.right.z, v.tanY},
++              {v.fwd.x, v.fwd.y, v.fwd.z, cvX(v.tanX,v.camDist)},
++              {v.right.x, v.right.y, v.right.z, cvY(v.tanY,v.camDist,v.fwd.y)},
+               {v.up.x, v.up.y, v.up.z, v.zNear},
+               {v.viewW, v.viewH, v.zFar, v.depthScale},
+               {1.0f / v.depthTexW, 1.0f / v.depthTexH, v.voidDark, v.edgeFade ? 1.0f : 0.0f},
+@@ -660,16 +736,21 @@
+             smW_ = v.maskW, smH_ = v.maskH, smValid_ = false;
+         }
+         if (smooth_[0] && smooth_[1]) {
++
++            const SDL_Rect area8=history8[this].region(!smValid_ || v.maskSnap,v.maskW,v.maskH);
++            if(!area8.w){easedFrame_=smooth_[smCur_];return easedFrame_;}
++            const bool partial8=area8.w!=v.maskW || area8.h!=v.maskH;
+             const int next = 1 - smCur_;
+             const float dt = std::clamp(v.dt, 0.0f, 0.25f);
+             const SmoothU su{{dt, std::exp(-dt / 4.0f), smValid_ && !v.maskSnap ? 1.0f : 0.0f, dt * 0.02f}};
+             SDL_GPUColorTargetInfo st{};
+             st.texture = smooth_[next];
+-            st.load_op = SDL_GPU_LOADOP_DONT_CARE;
++            st.load_op = partial8? SDL_GPU_LOADOP_LOAD:SDL_GPU_LOADOP_DONT_CARE;
+             st.store_op = SDL_GPU_STOREOP_STORE;
+             if (SDL_GPURenderPass* sp = SDL_BeginGPURenderPass(cmd, &st, 1, nullptr)) {
+                 const SDL_GPUViewport sv{0, 0, float(v.maskW), float(v.maskH), 0, 1};
+                 SDL_SetGPUViewport(sp, &sv);
++                if(partial8)SDL_SetGPUScissor(sp,&area8);
+                 SDL_BindGPUGraphicsPipeline(sp, smPipe_);
+                 SDL_PushGPUFragmentUniformData(cmd, 0, &su, sizeof su);
+                 const SDL_GPUTextureSamplerBinding sb[2] = {{mask, nearest_}, {smooth_[smCur_], nearest_}};
+@@ -767,8 +848,8 @@
+     const long nx = long(std::floor(x1 / S)) - ix0 + 1, nz = long(std::floor(z1 / S)) - iz0 + 1;
+     const long count = std::min<long>(nx * nz * lives, v.puffMax);
+     PuffVU pv{{v.eye.x, eyeRel, v.eye.z, v.planeY},
+-                    {v.fwd.x, v.fwd.y, v.fwd.z, v.tanX},
+-                    {v.right.x, v.right.y, v.right.z, v.tanY},
++                    {v.fwd.x, v.fwd.y, v.fwd.z, cvX(v.tanX,v.camDist)},
++                    {v.right.x, v.right.y, v.right.z, cvY(v.tanY,v.camDist,v.fwd.y)},
+                     {v.up.x, v.up.y, v.up.z, v.zNear},
+                     {v.zFar, v.camDist, look.wind[2], v.puffTop},
+                     {float(ix0), float(iz0), float(nx), S},
+@@ -783,8 +864,8 @@
+     const PuffFU pf{{v.sunDir.x, v.sunDir.y, v.sunDir.z, v.puffSoft}, {v.camDist, 16.0f, 0, 0}};
+     // (the fragment's pixel -> the scene's: x f / depthScale; -> the depth texture: that x dpx / its size)
+     const Haze3FU u{{v.eye.x, eyeRel, v.eye.z, 0.0f},
+-                    {v.fwd.x, v.fwd.y, v.fwd.z, v.tanX},
+-                    {v.right.x, v.right.y, v.right.z, v.tanY},
++                    {v.fwd.x, v.fwd.y, v.fwd.z, cvX(v.tanX,v.camDist)},
++                    {v.right.x, v.right.y, v.right.z, cvY(v.tanY,v.camDist,v.fwd.y)},
+                     {v.up.x, v.up.y, v.up.z, v.zNear},
+                     {v.viewW, v.viewH, v.zFar, v.depthScale / f},
+                     {f / v.depthScale * dpx / dW, f / v.depthScale * dpx / dH, v.voidDark, v.edgeFade ? 1.0f : 0.0f},

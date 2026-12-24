@@ -8,6 +8,8 @@ $dxc=(Get-Command dxc.exe -CommandType Application -ErrorAction SilentlyContinue
 if(!$dxc){$dxc=Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe'}
 & .\.local\portable\python\python.exe -B -X utf8 tools/generate_renderer.py --dxc $dxc
 if($LASTEXITCODE){exit $LASTEXITCODE}
+& .\.local\portable\python\python.exe -B -X utf8 tools/generate_view.py
+if($LASTEXITCODE){exit $LASTEXITCODE}
 $out='.local/work/ko007'
 $data=Join-Path $root '.local/portable/GruntMods/Dune 2000 Gruntmods Edition 1.6.7/Dune 2000/data'
 New-Item -ItemType Directory -Force -Path "$out/fast" | Out-Null

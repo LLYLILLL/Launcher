@@ -1,0 +1,17 @@
+--- a/src/render3d/ssao.cpp
++++ b/src/render3d/ssao.cpp
+@@ -1,3 +1,5 @@
++#include <cmath>
++namespace d2k::ko_camera {extern thread_local bool projecting;}
+ #include "render3d/ssao.hpp"
+ #include "render/target_log.hpp"
+ 
+@@ -106,7 +108,7 @@
+ 
+ void Ssao::compute(SDL_GPUCommandBuffer* cmd, const Params& p) {
+     if (!depth_ || !aoPipe_ || !blurPipe_) return;
+-    const SsaoFU u{{p.tanX, p.tanY, p.zNear, p.zFar},
++    const SsaoFU u{{d2k::ko_camera::projecting ? -p.tanX*p.zNear*20.0f : p.tanX, d2k::ko_camera::projecting ? p.tanY*p.zNear*20.0f/std::cos(0.61f) : p.tanY, p.zNear, p.zFar},
+                    {1.0f / float(w_), 1.0f / float(h_), p.viewW, p.viewH},
+                    {p.radius, p.strength, p.bias, p.reach},
+                    {p.creaseRadius, p.creaseStrength, p.creaseReach, p.ndcShiftX}};

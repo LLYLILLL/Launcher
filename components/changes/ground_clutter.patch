@@ -1,0 +1,71 @@
+--- a/src/render3d/ground_clutter.cpp
++++ b/src/render3d/ground_clutter.cpp
+@@ -1,3 +1,23 @@
++
++#include <map>
++#include <vector>
++#include <cstring>
++namespace d2k::render3d {
++struct Prev8 {
++    std::vector<unsigned char> last;
++    bool update(const void* data,size_t n){
++        if(last.size()==n && (!n || std::memcmp(last.data(),data,n)==0))return false;
++        last.resize(n);if(n)std::memcpy(last.data(),data,n);
++        return true;
++    }
++};
++struct Static8 {
++    Prev8 view,shadow,first,count;
++    bool updated=false,uploaded=false,full=false;
++    int reused=0;
++};
++inline thread_local std::map<const void*,Static8> memo8;
++}
+ #include "render3d/ground_clutter.hpp"
+ 
+ #include "formats/model3d.hpp"
+@@ -88,6 +108,7 @@
+ }
+ 
+ GroundClutter::~GroundClutter() {
++    memo8.erase(this);
+     for (SDL_GPUGraphicsPipeline* pp : {pipe_, depthPipe_})
+         if (pp) SDL_ReleaseGPUGraphicsPipeline(dev_, pp);
+     if (sampler_) SDL_ReleaseGPUSampler(dev_, sampler_);
+@@ -260,6 +281,7 @@
+ // ------------------------------------------------------------------------------------------------ placement
+ 
+ void GroundClutter::build(const game::World& w, const Terrain& t, const DesignedTerrain& d, float density) {
++    memo8.erase(this);
+     density_ = std::clamp(density, 0.0f, 1.0f);
+     // The palette (docs/3d-mode.md "Reimagined": terrain3_fs reimagine) from the map's colour lock: the stones are the
+     // rust-brown Reimagined rock, the dust the golden sand.
+@@ -932,6 +954,19 @@
+     const Uint32 vBytes = Uint32(view_.size() * sizeof(Inst)), sBytes = Uint32(shadow_.size() * sizeof(Inst));
+     const Uint32 staticBytes = staticUploaded_ ? 0 : Uint32(verts_.size() * 4);
+     const Uint32 total = vBytes + sBytes;
++    auto& prev=memo8[this];
++    if(SDL_getenv("D2K_8_STATIC")){
++        bool vc=prev.view.update(view_.data(),vBytes);
++        bool sc=prev.shadow.update(shadow_.data(),sBytes);
++        sc|=prev.first.update(shadowFirst_,sizeof shadowFirst_);
++        sc|=prev.count.update(shadowCount_,sizeof shadowCount_);
++        prev.updated=sc || !staticUploaded_ || !prev.uploaded;
++        if(!prev.updated && !vc && viewVB_ && shadowVB_){
++            if(++prev.reused==2)SDL_Log("Q8_props reused %u bytes",total);
++            return;
++        }
++        prev.uploaded=false;
++    }
+     auto grow = [&](SDL_GPUBuffer*& b, std::uint32_t& cap, Uint32 bytes) {
+         if (bytes == 0 || (b && bytes <= cap)) return;
+         if (b) SDL_ReleaseGPUBuffer(dev_, b);
+@@ -1019,6 +1054,8 @@
+     SDL_EndGPUCopyPass(cp);
+     if (!viewVB_) view_.clear();
+     if (!shadowVB_) shadow_.clear();
++    prev.uploaded=viewVB_ && shadowVB_;
++    if(!prev.uploaded)prev.updated=true;
+ }
+ 
+ int GroundClutter::draw(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, const DesignedTerrain::Frame& f) {

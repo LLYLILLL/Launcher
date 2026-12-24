@@ -1,0 +1,212 @@
+--- a/src/platform/session.cpp
++++ b/src/platform/session.cpp
+@@ -71,6 +71,48 @@
+ #include <ctime>
+ #include <sstream>
+ 
++namespace d2k::ko_camera {
++thread_local SDL_FRect button{};
++thread_local bool projecting=false;
++struct Projection {
++    bool previous;
++    explicit Projection(bool wanted):previous(projecting){ projecting=wanted; }
++    ~Projection(){ projecting=previous; }
++};
++struct Option {
++    bool locked=false,pressed=false,right=false,visible=false;
++    std::string path;
++    void start() {
++        pressed=right=visible=locked=false;
++        button={};
++        path.clear();
++        const char *dir=SDL_getenv("D2K_PREF_DIR");
++        if(!dir || !*dir)return;
++        path=std::string(dir)+"/classic-view.ini";
++        if(auto *f=SDL_IOFromFile(path.c_str(),"rb")){
++            char flag=0;
++            locked=SDL_ReadIO(f,&flag,1)==1 && flag=='1';
++            SDL_CloseIO(f);
++        }
++    }
++    void toggle(){
++        locked=!locked;
++        if(!path.empty() && !SDL_SaveFile(path.c_str(),locked?"1\n":"0\n",2)) SDL_Log("Camera setting not saved");
++        SDL_Log("Classic camera: %s",locked?"locked":"free");
++    }
++    bool hit(float x,float y) const {
++        const SDL_FPoint p{x,y};
++        return visible && SDL_PointInRectFloat(&p,&button);
++    }
++    void draw(render::UiSkin& skin,float x,float y){
++        using Skin=render::UiSkin;
++        const auto state=pressed ? Skin::State::Pressed : hit(x,y) ? Skin::State::Hot : locked ? Skin::State::Lit : Skin::State::Normal;
++        skin.button(button,Skin::Icon::None,state,locked ? "원작 시점 켬" : "원작 시점 끔");
++    }
++};
++thread_local Option option;
++} // namespace d2k::ko_camera
++
+ namespace d2k::platform {
+ 
+ // Settings::EffectsIntensity maps onto render::FxIntensity by value (Session sets it on the effects every frame).
+@@ -316,6 +358,7 @@
+     tiltAbsolute_ = cfg_.cameraTilt.has_value();  // an explicit start tilt is the camera tilt itself (reproducible screenshots)
+     camTilt_ = cfg_.cameraTilt ? render3d::radians(std::clamp(*cfg_.cameraTilt, 0.0f, 66.0f)) : render3d::Camera3D::kDefaultTilt;
+     camYaw_ = cfg_.cameraYaw ? render3d::radians(*cfg_.cameraYaw) : 0.0f;
++    if (!cfg_.presetPreview) ko_camera::option.start();
+     sync3d();
+     if (savedZoom) {  // the saved zoom within this view's range (3D goes closer than 2D)
+         cam_.zoom = render::clampZoom(cam_.zoom, r3d_ != nullptr);
+@@ -1299,6 +1342,7 @@
+ // The tilt the 3D camera shows at `zoom` (view px per world px): the manual tilt, Tilt with zoom's curve, the caps
+ // (as the pose in render() and Renderer3D::constrainPose).
+ float Session::shownTiltAt(float zoom) const {
++    if (ko_camera::option.locked && !cfg_.presetPreview && view3d()) return 0.0f;  // square footprint
+     float t = camTilt_;
+     if (settings_.tiltWithZoom && !tiltAbsolute_)
+         t += render3d::Camera3D::tiltForZoom(zoom / std::max(ppp_, 0.01f)) - render3d::Camera3D::kDefaultTilt;
+@@ -1318,7 +1362,7 @@
+     const float area = render::zoomLimitArea(static_cast<int>(settings_.zoomLimit));
+     if (!(area > 0)) return 0.0f;
+     const float vw = float(viewW_), vh = float(viewH_);
+-    if (!view3d()) return std::min(render::minZoomForArea(vw, vh, area), render::kMaxZoom2D * ppp_);
++    if (!view3d() || ko_camera::option.locked) return std::min(render::minZoomForArea(vw, vh, area), render::kMaxZoom2D * ppp_);
+     // 3D: Tilt with zoom lowers the camera as it zooms in (a larger footprint): from the view's zoom-out end, step to
+     // the zoom whose footprint fits at its own tilt (rising; settles within a few steps).
+     const float halfFov = render3d::Camera3D::kFovY * 0.5f, hi = render::kMaxZoom3D * ppp_;
+@@ -1852,7 +1896,8 @@
+ // The 3D view centre's allowed range per world axis (see update()): the view's half extent turned with the yaw
+ // stays inside the map (+ the surround margin); a map smaller than the view is centred (lo == hi).
+ void Session::camera3dCentreRange(render::PanRange& rx, render::PanRange& ry) const {
+-    const float c = std::cos(camYaw_), sn = std::sin(camYaw_), hw = viewW_ / (2 * cam_.zoom), hh = viewH_ / (2 * cam_.zoom);
++    const float heading=ko_camera::option.locked ? 0.0f : camYaw_;
++    const float c = std::cos(heading), sn = std::sin(heading), hw = viewW_ / (2 * cam_.zoom), hh = viewH_ / (2 * cam_.zoom);
+     const float ex = hw * c * c + hh * sn * sn, ey = hh * c * c + hw * sn * sn;
+     const float mapW = data_->scenario.width * 32.0f, mapH = data_->scenario.height * 32.0f;
+     float m = surroundWanted() ? kSurroundScroll : 0.0f;
+@@ -2655,7 +2700,7 @@
+         if (!ended) setPaused(true);
+         return true;
+     case KeyAction::ResetCamera:  // 3D: north up, default tilt
+-        if (view3d()) {
++        if (view3d() && !ko_camera::option.locked) {
+             camYaw_ = std::round(camYaw_ / (2 * render3d::kPi)) * 2 * render3d::kPi;
+             camTilt_ = render3d::Camera3D::kDefaultTilt;
+         }
+@@ -3302,6 +3347,7 @@
+ }
+ 
+ bool Session::overUi(float x, float y) const {
++    if (view3d() && !classicUi() && !phone_ && ko_camera::option.hit(x,y)) return true;
+     if (classicUi()) return false;
+     if (phone_) {
+         const SDL_FPoint p{x, y};
+@@ -3628,6 +3674,7 @@
+ }
+ 
+ void Session::handleEvent(const SDL_Event& ev) {
++    if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) ko_camera::option.pressed=ko_camera::option.right=false;
+     if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) cancelRadarDrag();
+     if (keyCaptureActive() && (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP)) return;  // the key is the page's
+     if (net_ && handleChatEvent(ev)) {
+@@ -3762,7 +3809,12 @@
+         }
+         break;
+     case SDL_EVENT_MOUSE_BUTTON_DOWN:
+-        if (view3d() && e.button.button == SDL_BUTTON_MIDDLE && inMapColumn(e.button.x, e.button.y)) { middleDrag_ = true; break; }
++        if (!ended && view3d() && !phone_ && !classicUi() && ko_camera::option.hit(e.button.x,e.button.y)) {
++            if(e.button.button==SDL_BUTTON_LEFT)ko_camera::option.pressed=true;
++            if(e.button.button==SDL_BUTTON_RIGHT)ko_camera::option.right=true;
++            break;
++        }
++        if (view3d() && e.button.button == SDL_BUTTON_MIDDLE && inMapColumn(e.button.x, e.button.y)) { middleDrag_ = !ko_camera::option.locked; break; }
+         if (ended) break;  // the end prompt takes clicks
+         // World beyond the map: a click on the land out there shows a red cross (the click itself goes on as ever).
+         if (fieldHintHit(e.button.x, e.button.y)) {  // a click on the Field orders hint closes it (and only that)
+@@ -3911,6 +3963,17 @@
+         }
+         break;
+     case SDL_EVENT_MOUSE_BUTTON_UP:
++        if (e.button.button==SDL_BUTTON_LEFT && ko_camera::option.pressed) {
++            ko_camera::option.pressed=false;
++            if (!ended && view3d() && !phone_ && !classicUi() && ko_camera::option.hit(e.button.x,e.button.y)) {
++                ko_camera::option.toggle();
++                middleDrag_=false;
++                snapCamera_=true;
++                enforceZoomLimit();
++            }
++            break;
++        }
++        if(e.button.button==SDL_BUTTON_RIGHT && ko_camera::option.right){ko_camera::option.right=false;break;}
+         if (e.button.button == SDL_BUTTON_MIDDLE) middleDrag_ = false;
+         if (!classicUi()) {
+             const auto action = command_->mouseUp(e.button.x, e.button.y);
+@@ -4125,7 +4188,7 @@
+                 if (rightMoved_) camSmooth_.dragSample(-e.motion.xrel / cam_.zoom, -e.motion.yrel / cam_.zoom, double(SDL_GetTicksNS()) / 1e9);
+             }
+         }
+-        if (middleDrag_ && view3d()) {  // 3D: middle drag turns (x) and tilts (y) the camera
++        if (middleDrag_ && view3d() && !ko_camera::option.locked) {  // 3D: middle drag turns (x) and tilts (y) the camera
+             camYaw_ += e.motion.xrel * 0.006f;
+             camTilt_ = clampManualTilt(camTilt_ - e.motion.yrel * 0.005f);
+         }
+@@ -4145,7 +4208,7 @@
+         if (sidebarLive(mx, my)) { sidebar_->scroll(mx, my, e.wheel.y); break; }
+         if (overUi(mx, my)) break;
+         if (view3d() && (SDL_GetModState() & SDL_KMOD_CTRL)) {  // 3D: Ctrl+wheel tilts
+-            camTilt_ = clampManualTilt(camTilt_ - e.wheel.y * 0.06f);
++            if (!ko_camera::option.locked) camTilt_ = clampManualTilt(camTilt_ - e.wheel.y * 0.06f);
+             break;
+         }
+         if (trackpadWheel(e.wheel)) {
+@@ -4460,7 +4523,7 @@
+     // `radians` = the change of the fingers' angle in screen coordinates (y down), positive = clockwise on the screen.
+     // A positive camYaw_ turns the CAMERA clockwise, i.e. the world appears to turn counter-clockwise; the fingers
+     // grab the map (as in map apps), so a clockwise twist must turn the world clockwise: subtract (was reversed).
+-    if (view3d()) camYaw_ -= radians;
++    if (view3d() && !ko_camera::option.locked) camYaw_ -= radians;
+ }
+ 
+ bool Session::touchTapNothing(float x, float y) {
+@@ -5512,7 +5575,7 @@
+     }
+     applyCameraMove(dt);  // D2K_CAMERA_MOVE (recordings)
+     applyDemoClicks(dt);  // D2K_DEMO_CLICKS (recordings)
+-    if (r3d_) {  // 3D: turn / tilt keys (keybindings.cpp; Smooth camera: the rates ease in / out)
++    if (r3d_ && !ko_camera::option.locked) {  // 3D: turn / tilt keys (keybindings.cpp; Smooth camera: the rates ease in / out)
+         const float fdt = float(dt);
+         // (not while typing a chat line / on the cheats page)
+         int nKeys = 0;
+@@ -5852,6 +5915,9 @@
+ }
+ 
+ void Session::renderFrame(Ui& ui) {
++    ko_camera::option.visible=false;
++    const bool topView=ko_camera::option.locked && !cfg_.presetPreview && view3d() && !classicUi() && !phone_;
++    const ko_camera::Projection viewScope(topView);
+     syncGraphics();
+     if (modelsJob_.valid()) syncModels();  // setAsyncModels: swap the models in once they are read
+     layout();
+@@ -6193,8 +6259,8 @@
+             models3d_->setRise(false);  // the new rise (render/building_rise.hpp) waits for 0.0.7 (owner 2026-12-11): Rise = the 0.0.5 look
+         }
+         const float shownTilt = camTilt_ + tiltZoomDelta();  // Tilt with zoom: the zoom's curve, the manual tilt on top
+-        const render3d::CameraPose pose{cam_.x + viewW / (2 * cam_.zoom), cam_.y + viewH / (2 * cam_.zoom), cam_.zoom, camYaw_,
+-                                        std::clamp(shownTilt, render3d::Camera3D::kMinTilt, maxShownTilt())};
++        const render3d::CameraPose pose{cam_.x + viewW / (2 * cam_.zoom), cam_.y + viewH / (2 * cam_.zoom), cam_.zoom, topView ? 0.0f : camYaw_,
++                                        topView ? render3d::Camera3D::kDefaultTilt : std::clamp(shownTilt, render3d::Camera3D::kMinTilt, maxShownTilt())};
+         {  // time of day / lighting: the ground rectangle the 3D view sees (about twice the 2D one)
+             float view[4] = {pose.cx - viewW / cam_.zoom, pose.cy - viewH / cam_.zoom, pose.cx + viewW / cam_.zoom,
+                              pose.cy + viewH / cam_.zoom};
+@@ -6750,6 +6816,11 @@
+     sidebar_->draw(SDL_FRect{float(viewW_), blockBottom, float(outW_ - viewW_), float(outH_) - blockBottom}, world, playerSide_,
+                    mouseX_, mouseY_, compactSidebar_, fieldOrders(), settings_.productionColumns() && !padPanel_);
+     command_->drawTopBar(world, playerSide_, mouseX_, mouseY_);
++    if (view3d() && !cfg_.presetPreview && !peek && !phone_ && !classicUi()) {
++        auto& cv=ko_camera::option;
++        cv.visible=true;
++        cv.draw(*skin_,mouseX_,mouseY_);
++    }
+     if (fieldOrders()) {
+         const int target = cursorMode_ == 4 || cursorMode_ == 5 ? weaponBehaviour_ : -1;
+         sidebar_->drawFieldStrip(command_->creditsRect(), world, playerSide_, mouseX_, mouseY_, target);

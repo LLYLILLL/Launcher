@@ -1,0 +1,29 @@
+--- a/src/render/command_panel.cpp
++++ b/src/render/command_panel.cpp
+@@ -8,6 +8,7 @@
+ #include <cmath>
+ #include <cstdio>
+ 
++namespace d2k::ko_camera { extern thread_local SDL_FRect button; }
+ namespace d2k::render {
+ 
+ namespace {
+@@ -203,7 +204,17 @@
+ }
+ 
+ void CommandPanel::drawTopBar(const game::World& w, int side, float mouseX, float mouseY) {
+-    timerShown_ = w.missionTimer() >= 0;  // (before the OPTIONS button: its place depends on it)
++    timerShown_ = w.missionTimer() >= 0;
++    {
++        const auto anchor=buttonRect(kOptions);
++        const float gap=skin_.px(4), width=skin_.px(82);
++        auto& box=d2k::ko_camera::button;
++        box={anchor.x-gap-width,anchor.y,width,anchor.h};
++        const auto timer=timerRect();
++        if(box.x < gap || (timerShown_ && box.x < timer.x+timer.w+gap && box.x+width > timer.x-gap))
++            box={std::max(gap,panelX_-width-gap),anchor.y+anchor.h+gap,width,anchor.h};
++    }
++      // (before the OPTIONS button: its place depends on it)
+     const int hot = hit(mouseX, mouseY);
+     const auto state = pressed_ == kOptions ? State::Pressed : hot == kOptions ? State::Hot : State::Normal;
+     if (compact_) compact::button(skin_, buttonRect(kOptions), Icon::Options, state);

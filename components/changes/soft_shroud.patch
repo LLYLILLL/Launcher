@@ -1,0 +1,44 @@
+--- a/src/render/soft_shroud.cpp
++++ b/src/render/soft_shroud.cpp
+@@ -1,3 +1,32 @@
++#include <map>
++#include <vector>
++#include <cstdint>
++namespace d2k::render3d::q8 {
++struct Mask8 {
++    std::vector<unsigned char> alpha;
++    int w=0,h=0;
++    unsigned long long binary=0,change=0;
++    template<class Dirty> void update(const std::uint32_t* data,int tw,int th,const Dirty& dirty,bool fresh){
++        bool rebuild=fresh||w!=tw||h!=th, b=rebuild, delta=rebuild;
++        w=tw;h=th;
++        auto block=[&](int x,int y,int a,int z){
++            for(int j=y;j<z;++j)for(int i=x;i<a;++i){
++                int k=j*w+i;
++                unsigned char val=static_cast<unsigned char>(data[k]>>24);
++                b|=(alpha[k]==255)!=(val==255);
++                delta|=val!=alpha[k];
++                alpha[k]=val;
++            }
++        };
++        if(rebuild){alpha.resize(w*h); block(0,0,w,h);}
++        else for(auto& r:dirty)block(r.x0,r.y0,r.x1,r.y1);
++        if(b)++binary;
++        if(delta)++change;
++    }
++};
++inline thread_local std::map<const void*,Mask8> masks;
++inline thread_local unsigned int tail=0;
++}
+ #include "render/soft_shroud.hpp"
+ 
+ #include "game/world.hpp"
+@@ -150,6 +179,8 @@
+             px = out_.data();
+         }
+     }
++    if(std::getenv("D2K_8_MESH") || std::getenv("D2K_8_FOG"))
++        d2k::render3d::q8::masks[this].update(px,tw,field_.height(),dirty,fresh);
+     if (fresh) {  // a new texture: everything
+         SDL_UpdateTexture(tex_, nullptr, px, tw * 4);
+     } else {

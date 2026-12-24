@@ -1,0 +1,40 @@
+--- a/src/render3d/camera3d.cpp
++++ b/src/render3d/camera3d.cpp
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <cmath>
+ 
++namespace d2k::ko_camera { extern thread_local bool projecting; }
+ namespace d2k::render3d {
+ 
+ float Camera3D::tiltForZoom(float zoom) {
+@@ -49,7 +50,15 @@
+     eye_ = target + Vec3{0, std::cos(tilt), 0} * dist_ - ground * (std::sin(tilt) * dist_);
+     view_ = lookAt(eye_, target, ground);
+     // Near / far planes: generous for the low tilts, tight enough for a 24-bit-ish precision.
+-    proj_ = perspective(kFovY, aspect, dist_ * 0.05f, farDepth());
++    // The original terrain is a square grid. Keep the original tile footprint while still
++    // showing the fronts of 3D buildings. Compensate the pitch on the vertical axis.
++    if (d2k::ko_camera::projecting) {
++        const float halfW = float(vw_) / (2.0f * cur_.zoom);
++        const float halfH = float(vh_) * std::cos(tilt) / (2.0f * cur_.zoom);
++        proj_ = orthoRH(-halfW, halfW, -halfH, halfH, dist_ * 0.05f, farDepth());
++        // Keep the homogeneous centre scale used by the renderer's distance-based effects.
++        for (int row=0; row<4; ++row) for (int col=0; col<4; ++col) proj_.at(row,col) *= dist_;
++    } else proj_ = perspective(kFovY, aspect, dist_ * 0.05f, farDepth());
+     viewProj_ = proj_ * view_;
+     fwd_ = normalize(target - eye_);
+     right_ = normalize(cross(fwd_, ground));
+@@ -97,6 +106,12 @@
+     const float aspect = float(vw_) / float(std::max(1, vh_));
+     const float nx = (sx / float(vw_)) * 2 - 1, ny = 1 - (sy / float(vh_)) * 2;
+     origin = eye_;
++    if (proj_.at(3,2)==0 && proj_.at(3,3)>0) {
++        origin = origin + right_ * (nx * proj_.at(3,3) / proj_.at(0,0))
++                        + up_ * (ny * proj_.at(3,3) / proj_.at(1,1));
++        dir = fwd_;
++        return;
++    }
+     // (a stereo eye: the off-axis projection's shift; 0 for the centre camera)
+     dir = normalize(fwd_ + right_ * ((nx + ndcShiftX_) * halfTan * aspect) + up_ * (ny * halfTan));
+ }

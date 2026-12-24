@@ -1,0 +1,743 @@
+--- a/src/render3d/renderer3d.cpp
++++ b/src/render3d/renderer3d.cpp
+@@ -1,3 +1,81 @@
++#include <SDL3/SDL_gpu.h>
++#include "render3d/math3d.hpp"
++#include <map>
++#include <array>
++#include <vector>
++#include <algorithm>
++#include <numeric>
++#include <cstring>
++#include <cmath>
++#include <cstdint>
++namespace d2k::render3d {
++SDL_GPUShader* shader9(SDL_GPUDevice*,int);
++namespace mv9 {
++inline bool enabled(){ static const bool on=SDL_getenv("D2K_9_MOTION")!=nullptr;return on; }
++constexpr auto rawFmt=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;
++constexpr auto outputFmt=SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
++struct Request {
++    Mat4 prev;
++    Uint32 width,height;
++    bool valid;
++    unsigned draws=0,reused=0,posed=0,turrets=0,invalid=0;
++};
++inline thread_local Request* active=nullptr;
++}
++}
++
++#include <map>
++#include <vector>
++#include <cstring>
++namespace d2k::render3d {
++struct Prev8 {
++    std::vector<unsigned char> last;
++    bool update(const void* data,size_t n){
++        if(last.size()==n && (!n || std::memcmp(last.data(),data,n)==0))return false;
++        last.resize(n);if(n)std::memcpy(last.data(),data,n);
++        return true;
++    }
++};
++struct Static8 {
++    Prev8 view,shadow,first,count;
++    bool updated=false,uploaded=false,full=false;
++    int reused=0;
++};
++inline thread_local std::map<const void*,Static8> memo8;
++}
++#include <map>
++#include <vector>
++#include <cstdint>
++namespace d2k::render3d::q8 {
++struct Mask8 {
++    std::vector<unsigned char> alpha;
++    int w=0,h=0;
++    unsigned long long binary=0,change=0;
++    template<class Dirty> void update(const std::uint32_t* data,int tw,int th,const Dirty& dirty,bool fresh){
++        bool rebuild=fresh||w!=tw||h!=th, b=rebuild, delta=rebuild;
++        w=tw;h=th;
++        auto block=[&](int x,int y,int a,int z){
++            for(int j=y;j<z;++j)for(int i=x;i<a;++i){
++                int k=j*w+i;
++                unsigned char val=static_cast<unsigned char>(data[k]>>24);
++                b|=(alpha[k]==255)!=(val==255);
++                delta|=val!=alpha[k];
++                alpha[k]=val;
++            }
++        };
++        if(rebuild){alpha.resize(w*h); block(0,0,w,h);}
++        else for(auto& r:dirty)block(r.x0,r.y0,r.x1,r.y1);
++        if(b)++binary;
++        if(delta)++change;
++    }
++};
++inline thread_local std::map<const void*,Mask8> masks;
++inline thread_local unsigned int tail=0;
++}
++
++namespace d2k::render3d::q8 {
++    inline thread_local const Mask8* fog=nullptr;
++}
+ #include "render3d/renderer3d.hpp"
+ 
+ #include "render/decor_props.hpp"
+@@ -40,6 +118,251 @@
+ #include <cstring>
+ 
+ namespace d2k::render3d {
++namespace mv9 {
++static bool product(const Mat4& old,const Mat4& now,Mat4& out){
++    // 카메라가 고정된 경우 정확한 영벡터를 유지한다. 두 투영행렬의 곱은 배정밀도에서 계산한다.
++    double a[4][8]{};
++    for(int i=0;i<4;i++){for(int j=0;j<4;j++)a[i][j]=now.at(i,j);a[i][4+i]=1;}
++    for(int i=0;i<4;i++){
++        int pivot=i;
++        for(int j=i+1;j<4;j++)if(std::abs(a[j][i])>std::abs(a[pivot][i]))pivot=j;
++        if(std::abs(a[pivot][i])<1e-10)return false;
++        for(int j=0;j<8;j++)std::swap(a[pivot][j],a[i][j]);
++        double v=a[i][i];for(double& k:a[i])k/=v;
++        for(int j=0;j<4;j++)if(j!=i){v=a[j][i];for(int k=0;k<8;k++)a[j][k]-=v*a[i][k];}
++    }
++    for(int i=0;i<4;i++)for(int j=0;j<4;j++){
++        double v=0;for(int k=0;k<4;k++)v+=double(old.at(i,k))*a[k][j+4];
++        out.at(i,j)=float(v);
++    }
++    return true;
++}
++struct Reproject {Mat4 matrix;float size[4];};
++struct History {
++    SDL_GPUTexture *dep[2]{},*raw=nullptr,*flow=nullptr;
++    SDL_GPUGraphicsPipeline* finish=nullptr;
++    SDL_GPUTransferBuffer* inspect=nullptr;
++    int w=0,h=0,cur=0,frame=0,queued=-1;
++    SDL_GPUTextureFormat depthFmt=SDL_GPU_TEXTUREFORMAT_INVALID;
++    bool valid=false,failed=false,hadModels=false;
++    const void* world=nullptr;
++    Uint64 tick=0;
++    Mat4 prior;Vec3 eye{};
++    SDL_GPUTexture *previousColor=nullptr,*aligned=nullptr;
++    SDL_GPUGraphicsPipeline* alignPipe=nullptr;
++    bool hasColor=false;
++    SDL_GPUTransferBuffer* inspectColor=nullptr;
++    int sampleFrame=-1;
++    void release(SDL_GPUDevice* dev){
++        if(alignPipe)SDL_ReleaseGPUGraphicsPipeline(dev,alignPipe);
++        if(previousColor)SDL_ReleaseGPUTexture(dev,previousColor);
++        if(aligned)SDL_ReleaseGPUTexture(dev,aligned);
++        if(inspectColor)SDL_ReleaseGPUTransferBuffer(dev,inspectColor);
++        if(finish)SDL_ReleaseGPUGraphicsPipeline(dev,finish);
++        for(auto* t:{dep[0],dep[1],raw,flow})if(t)SDL_ReleaseGPUTexture(dev,t);
++        if(inspect)SDL_ReleaseGPUTransferBuffer(dev,inspect);
++        *this=History{};
++    }
++    bool ensure(SDL_GPUDevice* dev,int width,int height,SDL_GPUTextureFormat fmt){
++        if(width!=w || height!=h || depthFmt!=fmt)release(dev);
++        if(failed)return false;
++        if(finish)return true;
++        w=width;h=height;depthFmt=fmt;
++        auto tex=[&](SDL_GPUTextureFormat f,bool depth){
++            SDL_GPUTextureCreateInfo ci{};
++            ci.type=SDL_GPU_TEXTURETYPE_2D;ci.width=Uint32(w);ci.height=Uint32(h);
++            ci.format=f;ci.layer_count_or_depth=1;ci.num_levels=1;
++            ci.usage=SDL_GPU_TEXTUREUSAGE_SAMPLER|(depth?SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET:SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
++            return SDL_CreateGPUTexture(dev,&ci);
++        };
++        previousColor=tex(outputFmt,false);aligned=tex(outputFmt,false);
++        dep[0]=tex(fmt,true);dep[1]=tex(fmt,true);raw=tex(rawFmt,false);flow=tex(outputFmt,false);
++        auto* vs=createShader(dev,ShaderId::FxcVs,0,0);
++        auto* fs=shader9(dev,2);
++        if(dep[0] && dep[1] && raw && flow && vs && fs){
++            SDL_GPUGraphicsPipelineCreateInfo pi{};
++            pi.vertex_shader=vs;pi.fragment_shader=fs;
++            pi.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
++            pi.rasterizer_state.fill_mode=SDL_GPU_FILLMODE_FILL;
++            pi.rasterizer_state.cull_mode=SDL_GPU_CULLMODE_NONE;
++            pi.rasterizer_state.enable_depth_clip=gpuDepthClip();
++            SDL_GPUColorTargetDescription color{};color.format=outputFmt;
++            pi.target_info.num_color_targets=1;pi.target_info.color_target_descriptions=&color;
++            finish=createPipeline(dev,pi,"motion validity");
++            if(auto* af=shader9(dev,3)){
++                pi.fragment_shader=af;alignPipe=createPipeline(dev,pi,"history warp");
++                SDL_ReleaseGPUShader(dev,af);
++            }
++        }
++        if(vs)SDL_ReleaseGPUShader(dev,vs);
++        if(fs)SDL_ReleaseGPUShader(dev,fs);
++        failed=!finish || !alignPipe || !previousColor || !aligned;
++        if(failed){SDL_Log("Q9 motion unavailable %s",SDL_GetError());return false;}
++        SDL_Log("Q9 motion native %dx%d RGBA16F previous-current",w,h);
++        return true;
++    }
++    void readback(SDL_GPUDevice* dev){
++        if(inspectColor && sampleFrame>=0){
++            SDL_WaitForGPUIdle(dev);
++            if(auto* data=SDL_MapGPUTransferBuffer(dev,inspectColor,false)){
++                char name[2048];SDL_snprintf(name,sizeof name,"%s/hdr-%d.f16",SDL_getenv("D2K_PREF_DIR"),sampleFrame);
++                SDL_SaveFile(name,data,2*1024*768*8);SDL_UnmapGPUTransferBuffer(dev,inspectColor);
++            }
++            sampleFrame=-1;
++        }
++        if(!inspect||queued<0)return;
++        SDL_WaitForGPUIdle(dev);
++        if(auto* data=SDL_MapGPUTransferBuffer(dev,inspect,false)){
++            char name[2048];
++            SDL_snprintf(name,sizeof name,"%s/mv-%d.f16",SDL_getenv("D2K_PREF_DIR"),queued);
++            bool saved=SDL_SaveFile(name,data,size_t(w)*h*8);
++            SDL_Log("Q9 motion dump %d %d",queued,int(saved));
++            SDL_UnmapGPUTransferBuffer(dev,inspect);
++        }
++        queued=-1;
++    }
++    void dump(SDL_GPUDevice* dev,SDL_GPUCommandBuffer* cmd,const Reproject& u,const Mat4& current){
++        const char* sample=SDL_getenv("D2K_9_CAPTURE");
++        if(!sample||!SDL_getenv("D2K_PREF_DIR"))return;
++        int n=std::atoi(sample);
++        if(frame!=1 && frame!=n && frame!=n+1)return;
++        if(!inspect){
++            SDL_GPUTransferBufferCreateInfo ti{};ti.usage=SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;ti.size=Uint32(w*h*8);
++            inspect=SDL_CreateGPUTransferBuffer(dev,&ti);
++        }
++        if(!inspect)return;
++        if(auto* cp=SDL_BeginGPUCopyPass(cmd)){
++            SDL_GPUTextureRegion r{};r.texture=flow;r.w=w;r.h=h;r.d=1;
++            SDL_GPUTextureTransferInfo dst{};dst.transfer_buffer=inspect;
++            SDL_DownloadFromGPUTexture(cp,&r,&dst);SDL_EndGPUCopyPass(cp);queued=frame;
++            float matrices[48];
++            std::memcpy(matrices,current.m,64);std::memcpy(matrices+16,prior.m,64);std::memcpy(matrices+32,u.matrix.m,64);
++            char name[2048];SDL_snprintf(name,sizeof name,"%s/vp-%d.f32",SDL_getenv("D2K_PREF_DIR"),frame);
++            SDL_SaveFile(name,matrices,sizeof matrices);
++        }
++    }
++};
++static thread_local std::map<const void*,History> history;
++}
++struct Sun8 {
++    SDL_GPUTexture* base=nullptr;
++    Mat4 vp;
++    bool valid=false,edge=false;
++    bool props=false,clutter=false;int rocks=0;
++    int hits=0,uses=0;
++    std::pair<Uint32,Uint32> land{},rim{};
++    bool match(const Mat4& m,bool on,std::pair<Uint32,Uint32> a,std::pair<Uint32,Uint32> b){
++        if(on!=edge || a!=land || b!=rim || std::memcmp(m.m,vp.m,sizeof vp.m)){
++            vp=m;edge=on;land=a;rim=b;hits=0;valid=false;
++        }
++        return ++hits>=4;
++    }
++};
++static std::map<const void*,Sun8> sun8;
++
++void materialDirty8(const DesignedTerrain*);
++void materialView8(DesignedTerrain*,SDL_GPUDevice*,SDL_GPUCommandBuffer*,int,int,
++    const DesignedTerrain::Frame&,SDL_GPUBuffer*,SDL_GPUBuffer*,Uint32,Uint32,bool,SDL_GPUTexture*);
++
++// 원래 인덱스 배열은 태양 그림자와 비상 경로에서 그대로 사용한다.
++// 원본의 세로 높이까지 포함한 짧은 묶음을 네 측면 평면에 대조한다.
++namespace q8 {
++using Range = std::pair<Uint32, Uint32>;
++struct Span {
++    float x0,y0,z0,x1,y1,z1;
++    Uint32 start,n;
++    bool visible(const Mat4& m) const {
++        for(int k=0;k<4;++k){
++            float s=(k&1)?-1.f:1.f;
++            auto p=[&](int c){return m.at(3,c)+s*m.at(k/2,c);};
++            float x=p(0),y=p(1),z=p(2);
++            if(x*(x>=0?x1:x0)+y*(y>=0?y1:y0)+z*(z>=0?z1:z0)+p(3)<-1.f) return false;
++        }
++        return true;
++    }
++    bool hidden(const Mask8* mask, int width,int height,bool edge) const {
++        if(edge) return x1 < -240 || z1 < -240 || x0>width+240 || z0>height+240;
++        if(!mask || mask->w*8!=width || mask->h*8!=height || x0<16 || z0<16 || x1>width-16 || z1>height-16)return false;
++        for(int z=int(z0/8)-2;z<=int(z1/8)+2 && z<mask->h;z++)
++            for(int x=int(x0/8)-2;x<=int(x1/8)+2 && x<mask->w;x++)
++                if(mask->alpha[z*mask->w+x]!=255)return false;
++        return true;
++    }
++};
++struct Mesh {
++    std::vector<Uint32> ring;
++    SDL_GPUBuffer* ib=nullptr;
++    Range source{},choose{};
++    Mat4 prior{},view{};
++    Uint32 dark=0;
++    unsigned long long serial=0;
++    bool stream=false, logged=false, valid=false, was=false, priorFog=false;
++    void clear(SDL_GPUDevice* d){if(ib)SDL_ReleaseGPUBuffer(d,ib);ib=nullptr; valid=false; was=false; }
++    bool active(const Mat4& m,Range r) const {
++        return valid && source==r && !std::memcmp(view.m,m.m,sizeof(m.m));
++    }
++    template<typename Vert> void prepare(SDL_GPUDevice* d,SDL_GPUCopyPass* cp,const Mat4& m,
++          const Vert& verts,const std::vector<Uint32>& idx,Range range,int W,int H,bool edge,bool fog,const Mask8* mask){
++        const auto stamp=!edge && mask?mask->binary:0;
++        if(active(m,range)&&stamp==serial&&priorFog==fog)return;
++        valid=false;
++        if(idx.empty() || !range.second || range.first+range.second>idx.size())return;
++        // 움직이는 동안 매 프레임 큰 버퍼를 새로 채우지 않는다.
++        if(!was || std::memcmp(prior.m,m.m,sizeof(m.m))){was=true;prior=m;return;}
++        if(source==range && stamp!=serial && !edge) {
++            // 시야 경계가 이동할 때는 원래 경로로 전환하고 변동이 멎은 후에 재구성한다.
++            serial=stamp;return;
++        }
++        source=range;serial=stamp;priorFog=fog;
++        std::vector<Uint32> lith,cover;
++        auto end=range.first+range.second;
++        for(Uint32 i=range.first;i<end;){
++            Uint32 n=std::min<Uint32>(96,end-i);
++            const auto& v=verts[idx[i]];
++            Span a{v.x,v.y,v.z,v.x,v.y,v.z,i,n};
++            for(Uint32 j=i+1;j<i+n;++j){
++                const auto& t=verts[idx[j]];
++                a.x0=std::min(a.x0,t.x);a.y0=std::min(a.y0,t.y);a.z0=std::min(a.z0,t.z);
++                a.x1=std::max(a.x1,t.x);a.y1=std::max(a.y1,t.y);a.z1=std::max(a.z1,t.z);
++            }
++            if(a.visible(m)){
++                auto& list=(fog && a.hidden(mask,W,H,edge))?cover:lith;
++                list.insert(list.end(),idx.begin()+i,idx.begin()+i+n);
++            }
++            i+=n;
++        }
++        dark=Uint32(cover.size());
++        lith.insert(lith.end(),cover.begin(),cover.end());
++        if(lith.empty() || (!dark&&lith.size()==range.second))return;
++        auto bytes=Uint32(lith.size()*4);
++        SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,bytes,0};
++        auto* tb=SDL_CreateGPUTransferBuffer(d,&info);
++        if(!tb)return;
++        auto* ptr=SDL_MapGPUTransferBuffer(d,tb,false);
++        if(!ptr){SDL_ReleaseGPUTransferBuffer(d,tb);return;}
++        std::memcpy(ptr,lith.data(),bytes);
++        SDL_UnmapGPUTransferBuffer(d,tb);
++        SDL_GPUBufferCreateInfo bi{};bi.usage=SDL_GPU_BUFFERUSAGE_INDEX;bi.size=bytes;
++        auto* next=SDL_CreateGPUBuffer(d,&bi);
++        if(next){
++            SDL_GPUTransferBufferLocation src{tb,0};
++            SDL_GPUBufferRegion dst{next,0,bytes};
++            SDL_UploadToGPUBuffer(cp,&src,&dst,false);
++            if(ib)SDL_ReleaseGPUBuffer(d,ib);
++            ib=next; view=m; choose={0,Uint32(lith.size())};valid=true;
++            if(!logged){
++                SDL_Log("Q8_mesh %d indices %u submitted %u black %u",int(edge),range.second,choose.second,dark);
++                logged=true;
++            }
++        }
++        SDL_ReleaseGPUTransferBuffer(d,tb);
++    }
++};
++struct View {Mesh land,edge;};
++static std::map<const void*,View> views;
++static bool enabled(){ static const bool on=SDL_getenv("D2K_8_MESH")!=nullptr;return on; }
++}
++
+ 
+ namespace {
+ // The sand smoke's floor under full shroud (world px): the sand's level (Terrain: sand 0, plateaus and cliffs above).
+@@ -181,6 +504,16 @@
+ }
+ 
+ Renderer3D::~Renderer3D() {
++    if(auto it=mv9::history.find(this);it!=mv9::history.end()){it->second.release(dev_);mv9::history.erase(it);}
++
++    if(auto it=sun8.find(this);it!=sun8.end()){
++        if(it->second.base)SDL_ReleaseGPUTexture(dev_,it->second.base);
++        sun8.erase(it);
++    }
++    if(auto it=q8::views.find(this);it!=q8::views.end()){
++        it->second.land.clear(dev_);it->second.edge.clear(dev_);q8::views.erase(it);
++    }
++    q8::masks.erase(shroud_.get());
+     releaseTargets();
+     if (weldTex_) SDL_DestroyTexture(weldTex_);
+     if (glareGlowTex_) SDL_DestroyTexture(glareGlowTex_);
+@@ -626,6 +959,7 @@
+ }
+ 
+ void Renderer3D::releaseTargets() {
++    if(auto it=mv9::history.find(this);it!=mv9::history.end())it->second.release(dev_);
+     releaseRadar();
+     for (SDL_Texture** t : {&sceneSdl_, &sceneSdl2_}) {
+         if (*t) SDL_DestroyTexture(*t);
+@@ -2969,6 +3303,11 @@
+     for (int j = -2; j <= 2; ++j)
+         for (int i = -2; i <= 2; ++i) gsum += terrain_.height(want.cx + i * 64.0f, want.cy + j * 64.0f);
+     CameraPose pose = want;
++    if(SDL_getenv("D2K_9_PAN")){
++        static int step9=0;
++        if(++step9>=24)pose.cx+=std::min(50.f,float(step9-23)*1.5f);
++    }
++
+     constrainPose(pose.yaw, pose.tilt);
+     cam_.setShake(o.shakeX, o.shakeY);
+     cam_.setViewport(viewW, viewH);
+@@ -3231,6 +3570,11 @@
+         SDL_UploadToGPUTexture(cp, &src, &reg, false);
+         temps.push_back(tb);
+     };
++
++    if(terrainDirty_ || surroundNew_ || surroundDirty_){
++        auto it=sun8.find(this);
++        if(it!=sun8.end()){it->second.valid=false;it->second.hits=0;}
++    }
+     SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+     if (!smallTexturesUploaded_) {
+         smallTexturesUploaded_ = true;
+@@ -3284,6 +3628,8 @@
+     if (o.epicSandworm && o.effects && o.effects->hasWormSand()) uploadWormSand(cp, *o.effects);
+     if (terrainDirty_) {
+         radarDirty_ = true;
++        if(q8::enabled()) q8::views[this].land.clear(dev_);
++        materialDirty8(designed_.get());
+         terrainDirty_ = false;
+         const auto& tv = terrain_.vertices();
+         const auto& ti = terrain_.indices();
+@@ -3327,6 +3673,10 @@
+     if (surroundOn_ && (surroundNew_ || surroundDirty_)) {
+         const auto& sv = surround_.vertices();
+         const auto& si = surround_.indices();
++        if(q8::enabled()){
++            auto& e=q8::views[this].edge; e.clear(dev_);
++            if(surroundNew_) e.ring.assign(si.begin(),si.end());
++        }
+         if (surroundNew_) {
+             if (surroundVB_) SDL_ReleaseGPUBuffer(dev_, surroundVB_);
+             if (surroundIB_) SDL_ReleaseGPUBuffer(dev_, surroundIB_);
+@@ -3381,6 +3731,17 @@
+         SDL_GPUTransferBufferLocation src{spriteTB_, 0};
+         SDL_GPUBufferRegion reg{spriteVB_, 0, bytes};
+         SDL_UploadToGPUBuffer(cp, &src, &reg, true);
++    }
++
++    if(q8::enabled() && designed && terrain_.reimagined() && cullMarginNdc_==0){
++        auto& x=q8::views[this];
++        const auto it=q8::masks.find(shroud_.get());
++        const auto* mask=(it==q8::masks.end() || shroudTex==clearMask_)?nullptr:&it->second;
++        const bool far8=cam_.pixelsPerUnit(cam_.distance())<1.5f;
++        x.land.prepare(dev_,cp,cullVP,terrain_.vertices(),terrain_.indices(),terrain_.drawRange(far8),
++            w.width()*32,w.height()*32,false,o.showShroud && mask,mask);
++        if(surroundOn_)x.edge.prepare(dev_,cp,cullVP,surround_.vertices(),x.edge.ring,surround_.drawRange(far8),
++            w.width()*32,w.height()*32,true,o.showShroud && o.sandstormShroud && mask,mask);
+     }
+     SDL_EndGPUCopyPass(cp);
+     for (auto* tb : temps) SDL_ReleaseGPUTransferBuffer(dev_, tb);
+@@ -3507,7 +3868,13 @@
+         sti.store_op = SDL_GPU_STOREOP_STORE;
+         sti.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+         sti.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+-        if (SDL_GPURenderPass* sp = SDL_BeginGPURenderPass(cmd, nullptr, 0, &sti)) {
++
++        const bool extended8=SDL_getenv("D2K_8_STATIC") && SDL_getenv("D2K_8_SUN") && designed && terrain_.reimagined();
++        auto props8=[&](SDL_GPURenderPass* sp){
++            if (designed) drawCalls_ += designed_->drawShadow(sp, cmd, lightVP, shadowFmt_, designed_->shadowRocks());
++            if (clutterOn_) drawCalls_ += clutter_->drawShadow(sp, cmd, lightVP, shadowFmt_);
++        };
++        auto staticSun8=[&](SDL_GPURenderPass* sp){
+             SDL_BindGPUGraphicsPipeline(sp, terrainDepthPipe_);
+             TerrainVU lvu;
+             std::memcpy(lvu.viewProj, lightVP.m, sizeof lvu.viewProj);
+@@ -3517,7 +3884,6 @@
+             SDL_GPUBufferBinding ib{terrainIB_, 0};
+             SDL_BindGPUIndexBuffer(sp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+             SDL_DrawGPUIndexedPrimitives(sp, terrainRange.second, 1, terrainRange.first, 0, 0);
+-            drawCalls_ += wormSand_.draw(sp);
+             ++drawCalls_;
+             if (surroundDraw) {  // the land beyond the map casts shadows too (same pipeline, same vertex layout)
+                 SDL_GPUBufferBinding svb{surroundVB_, 0};
+@@ -3527,8 +3893,57 @@
+                 SDL_DrawGPUIndexedPrimitives(sp, surroundRange.second, 1, surroundRange.first, 0, 0);
+                 ++drawCalls_;
+             }
+-            if (designed) drawCalls_ += designed_->drawShadow(sp, cmd, lightVP, shadowFmt_, designed_->shadowRocks());
+-            if (clutterOn_) drawCalls_ += clutter_->drawShadow(sp, cmd, lightVP, shadowFmt_);
++            if(extended8)props8(sp);
++        };
++        bool retained8=false;
++        if(SDL_getenv("D2K_8_SUN") && designed && terrain_.reimagined()){
++            auto& h=sun8[this];
++            const int rocks8=extended8?designed_->rockCount():0;
++            if(h.rocks!=rocks8 || h.props!=extended8 || h.clutter!=clutterOn_ ||
++               (extended8 && ((rocks8>0 && (memo8[designed_.get()].updated || !designed_->shadowRocks())) ||
++               (clutterOn_ && memo8[clutter_.get()].updated)))){
++                h.valid=false;h.hits=0;
++            }
++            h.rocks=rocks8;h.props=extended8;h.clutter=clutterOn_;
++            if(h.match(lightVP,surroundDraw,terrainRange,surroundRange)){
++                if(!h.base && h.hits==4){
++                    SDL_GPUTextureCreateInfo ci{};
++                    ci.type=SDL_GPU_TEXTURETYPE_2D;ci.format=shadowFmt_;
++                    ci.usage=SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET|SDL_GPU_TEXTUREUSAGE_SAMPLER;
++                    ci.width=ci.height=Uint32(kShadowSize);ci.layer_count_or_depth=1;ci.num_levels=1;
++                    h.base=SDL_CreateGPUTexture(dev_,&ci);
++                }
++                if(h.base && !h.valid){
++                    auto b=sti;b.texture=h.base;
++                    if(auto* p=SDL_BeginGPURenderPass(cmd,nullptr,0,&b)){
++                        staticSun8(p);
++                        SDL_EndGPURenderPass(p);
++                        h.valid=true;
++                    }
++                }
++                if(h.valid){
++                    if(auto* copy=SDL_BeginGPUCopyPass(cmd)){
++                        SDL_GPUTextureLocation src{},dst{};
++                        src.texture=h.base;dst.texture=shadowTex_;
++                        SDL_CopyGPUTextureToTexture(copy,&src,&dst,kShadowSize,kShadowSize,1,false);
++                        SDL_EndGPUCopyPass(copy);
++                        sti.load_op=SDL_GPU_LOADOP_LOAD;
++                        retained8=true;
++                        if(++h.uses==2)SDL_Log("Q8_sun static depth %d",int(kShadowSize));
++                    }
++                }
++            }
++        }
++        if (SDL_GPURenderPass* sp = SDL_BeginGPURenderPass(cmd, nullptr, 0, &sti)) {
++            if(!retained8)staticSun8(sp);
++            // 웜 이동에 따른 지면 변화와 모델, 식생은 매 프레임 새로 그린다.
++            if(wormSand_.vb && wormSand_.ib){
++                SDL_BindGPUGraphicsPipeline(sp,terrainDepthPipe_);
++                TerrainVU wu;std::memcpy(wu.viewProj,lightVP.m,sizeof wu.viewProj);
++                SDL_PushGPUVertexUniformData(cmd,0,&wu,sizeof wu);
++                drawCalls_+=wormSand_.draw(sp);
++            }
++            if(!extended8)props8(sp);
+             if (drawModels) drawCalls_ += models_->drawShadowDepth(sp, cmd, mf);
+             if (drawWild) drawCalls_ += wild3d_->drawDepth(sp, cmd, lightVP, shadowFmt_, true);
+             SDL_EndGPURenderPass(sp);
+@@ -3677,7 +4092,13 @@
+             ev.maskH = shroudMaskH;
+             ev.dt = dt;
+             ev.maskSnap = shroud_ && shroud_->snapped();
++
++            if(SDL_getenv("D2K_8_FOG") && shroud_ && shroudTex!=clearMask_){
++                auto it=q8::masks.find(shroud_.get());
++                if(it!=q8::masks.end())q8::fog=&it->second;
++            }
+             frame_.easedMask = haze_->easeMask(cmd, shroudTex, colorFormat_, ev);
++            q8::fog=nullptr;
+         }
+     }
+ 
+@@ -3774,7 +4195,18 @@
+     mf.viewProj = rc.viewProj();
+     mf.eye = rc.eye();
+     const bool drawModels = frame_.drawModels, drawWild = frame_.drawWild;
+-    const auto terrainRange = frame_.terrainRange, surroundRange = frame_.surroundRange;
++    auto terrainRange = frame_.terrainRange, surroundRange = frame_.surroundRange;
++    auto *landIB8=terrainIB_,*edgeIB8=surroundIB_;
++    Uint32 landCover8=0,edgeCover8=0;
++    if(q8::enabled() && designed && terrain_.reimagined() && !view && cullMarginNdc_==0){
++        auto& x=q8::views[this];
++        if(x.land.active(rc.viewProj(),terrainRange)){
++            terrainRange=x.land.choose;landIB8=x.land.ib;landCover8=x.land.dark;
++        }
++        if(x.edge.active(rc.viewProj(),surroundRange)){
++            surroundRange=x.edge.choose;edgeIB8=x.edge.ib;edgeCover8=x.edge.dark;
++        }
++    }
+     const bool surroundDraw = frame_.surroundDraw;
+     const Mat4& lightVP = frame_.lightVP;
+     const float (&shadowU)[4] = frame_.shadowU;
+@@ -3805,7 +4237,7 @@
+     dti.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+     // A half-size depth of the scene from the camera (terrain, rocks, models, animals through their depth-only
+     // pipelines) into `target`: the ambient occlusion's pre-pass, also the Sandstorm shroud's (render3d/shroud_haze3d.*).
+-    auto viewDepthPass = [&](SDL_GPUTexture* target, float scale = 0.5f) {
++    auto viewDepthPass = [&](SDL_GPUTexture* target, float scale = 0.5f, bool static9=false) {
+         SDL_GPUDepthStencilTargetInfo ad{};
+         ad.texture = target;
+         ad.clear_depth = 1;
+@@ -3823,23 +4255,23 @@
+         SDL_PushGPUVertexUniformData(cmd, 0, &avu, sizeof avu);
+         SDL_GPUBufferBinding avb{terrainVB_, 0};
+         SDL_BindGPUVertexBuffers(ap, 0, &avb, 1);
+-        SDL_GPUBufferBinding aib{terrainIB_, 0};
++        SDL_GPUBufferBinding aib{landIB8, 0};
+         SDL_BindGPUIndexBuffer(ap, &aib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+         SDL_DrawGPUIndexedPrimitives(ap, terrainRange.second, 1, terrainRange.first, 0, 0);
+         drawCalls_ += wormSand_.draw(ap);
+         ++drawCalls_;
+         // The world beyond the map (same vertex layout), with the Sandstorm look: the storm's pass sees it as land, not
+         // the void (the ambient occlusion then has it too; with the black shroud the depth stays as it was).
+-        if (surroundDraw && o.sandstormShroud && o.showShroud) {
++        if (surroundDraw && (static9 || (o.sandstormShroud && o.showShroud))) {
+             SDL_GPUBufferBinding svb{surroundVB_, 0};
+             SDL_BindGPUVertexBuffers(ap, 0, &svb, 1);
+-            SDL_GPUBufferBinding sib{surroundIB_, 0};
++            SDL_GPUBufferBinding sib{edgeIB8, 0};
+             SDL_BindGPUIndexBuffer(ap, &sib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+             SDL_DrawGPUIndexedPrimitives(ap, surroundRange.second, 1, surroundRange.first, 0, 0);
+             ++drawCalls_;
+         }
+         if (designed) drawCalls_ += designed_->drawShadow(ap, cmd, vp, shadowFmt_, designed_->viewRocks(), false);
+-        if (drawModels) {
++        if (drawModels && !static9) {
+             ModelFrame amf = mf;
+             amf.lightViewProj = vp;
+             amf.shadowFormat = shadowFmt_;
+@@ -3850,6 +4282,63 @@
+         SDL_EndGPURenderPass(ap);
+         return true;
+     };
++    // 네이티브 전장 깊이와 실제 움직이는 메시로 재투영 입력을 만든다.
++    if(mv9::enabled()){
++        auto& H=mv9::history[this];
++        H.readback(dev_);
++        auto produce=[&]()->bool{
++            if(view || slot || !terrainVB_ || !terrainIB_ || !terrainDepthPipe_ ||
++               !designed || !terrain_.reimagined() || tw_!=rw || th_!=rh || rw<=0 || rh<=0 ||
++               rw>3840 || rh>2160 || !H.ensure(dev_,rw,rh,shadowFmt_))return false;
++            ++H.frame;
++            const Uint64 current=Uint64(w.gameTicks());
++            bool valid=H.valid && H.world==&w && current>=H.tick && current-H.tick<6 && length(E-H.eye)<200;
++            bool moved=std::memcmp(vp.m,H.prior.m,64)!=0;
++            mv9::Reproject repro{};
++            if(valid && moved){
++                valid=mv9::product(H.prior,vp,repro.matrix);
++                // 같은 깊이의 중앙 표본이 화면 밖까지 뛰어넘으면 카메라 컷으로 처리한다.
++                auto mid=repro.matrix*Vec4{0,0,0.95f,1};
++                if(mid.w<=0 || std::abs(mid.x)>mid.w || std::abs(mid.y)>mid.w)valid=false;
++            }
++            if(!viewDepthPass(H.dep[H.cur],1.f,true))return false;
++            SDL_GPUColorTargetInfo color{};color.texture=H.raw;
++            color.load_op=SDL_GPU_LOADOP_CLEAR;color.store_op=SDL_GPU_STOREOP_STORE;
++            SDL_GPUDepthStencilTargetInfo depth{};
++            depth.texture=H.dep[H.cur];depth.load_op=SDL_GPU_LOADOP_LOAD;depth.store_op=SDL_GPU_STOREOP_STORE;
++            depth.stencil_load_op=SDL_GPU_LOADOP_DONT_CARE;depth.stencil_store_op=SDL_GPU_STOREOP_DONT_CARE;
++            auto* modelPass=SDL_BeginGPURenderPass(cmd,&color,1,&depth);
++            if(!modelPass)return false;
++            mv9::Request info{H.prior,Uint32(rw),Uint32(rh),valid && H.hadModels};
++            int calls=0;
++            if(drawModels){
++                ModelFrame model=mf;model.lightViewProj=vp;model.shadowFormat=shadowFmt_;model.depthBias=false;
++                mv9::active=&info;
++                calls=models_->drawShadowDepth(modelPass,cmd,model);
++                mv9::active=nullptr;
++            }
++            SDL_EndGPURenderPass(modelPass);
++            if(calls<0)return false;
++            color.texture=H.flow;color.load_op=SDL_GPU_LOADOP_DONT_CARE;
++            auto* pass9=SDL_BeginGPURenderPass(cmd,&color,1,nullptr);
++            if(!pass9)return false;
++            SDL_BindGPUGraphicsPipeline(pass9,H.finish);
++            repro.size[0]=float(rw);repro.size[1]=float(rh);
++            repro.size[2]=valid?1.f:0.f;repro.size[3]=moved?1.f:0.f;
++            SDL_PushGPUFragmentUniformData(cmd,0,&repro,sizeof repro);
++            SDL_GPUTextureSamplerBinding tx[3]={{H.dep[H.cur],pointClamp_},{H.raw,pointClamp_},{H.dep[valid?1-H.cur:H.cur],pointClamp_}};
++            SDL_BindGPUFragmentSamplers(pass9,0,tx,3);
++            SDL_DrawGPUPrimitives(pass9,3,1,0,0);
++            SDL_EndGPURenderPass(pass9);
++            H.dump(dev_,cmd,repro,vp);
++            if(H.frame<=2 || H.frame%60==0 || SDL_getenv("D2K_9_CAPTURE"))
++                SDL_Log("Q9 vector %d tick %llu valid %d camera %d draws %u paired %u skin %u turret %u new %u batches %d",
++                    H.frame,(unsigned long long)current,int(valid),int(moved),info.draws,info.reused,info.posed,info.turrets,info.invalid,calls);
++            H.prior=vp;H.world=&w;H.tick=current;H.eye=E;H.cur=1-H.cur;H.hadModels=drawModels;
++            return true;
++        };
++        H.valid=produce();
++    }
+     // Ambient occlusion (docs/3d-mode.md "Ambient occlusion"; render3d/ssao.*): a half-size depth of the scene
+     // from the camera (terrain, rocks, models through their depth-only pipelines), the occlusion from it and its
+     // blur; the scene pass's lit shaders then scale their sky light by it (PointLightsU::ssao).
+@@ -3918,18 +4407,6 @@
+     // With the pass on, the lit shaders darken only the innermost part of the shroud's soft band (shroudLit) and the
+     // storm's edge covers the rest: lit ground between its dust. (Set before anything lit is drawn this frame.)
+     lightsU_.storm[0] = hazeDepth ? 1.0f : 0.0f;
+-    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &cti, 1, &dti);
+-    if (pass && (rw != tw_ || rh != th_)) {
+-        const SDL_GPUViewport vpt{0, 0, float(rw), float(rh), 0, 1};
+-        SDL_SetGPUViewport(pass, &vpt);
+-        const SDL_Rect sc{0, 0, rw, rh};
+-        SDL_SetGPUScissor(pass, &sc);
+-    }
+-    if (pass) {
+-        // Dynamic point lights: fragment uniform buffer 1 of terrain_fs / sprite_fs (the designed
+-        // terrain and the models push theirs from the same block).
+-        SDL_PushGPUFragmentUniformData(cmd, 1, &lightsU_, sizeof lightsU_);
+-        if (designed) {
+             DesignedTerrain::Frame df;
+             df.viewProj = vp;
+             df.eye = E;
+@@ -3958,15 +4435,34 @@
+             df.time = float(double(w.gameTicks()) / 20.0);
+             df.surround = surroundDraw ? 1 : 0;
+             df.linearMirror = linearMirror_;
+-            drawCalls_ += designed_->draw(pass, cmd, terrainVB_, terrainIB_, terrainRange.second, df, terrainRange.first,
++
++    if(designed && SDL_getenv("D2K_9_LAND"))
++        materialView8(designed_.get(),dev_,cmd,rw,rh,df,terrainVB_,landIB8,terrainRange.first,terrainRange.second,
++            (!df.shroudOn || SDL_getenv("D2K_9_ALL")) && !view && tw_==rw && th_==rh && rw<=3840 && rh<=2160 && rw*rh<=8294400 && samples_==SDL_GPU_SAMPLECOUNT_4,depthTex_);
++    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &cti, 1, &dti);
++    if (pass && (rw != tw_ || rh != th_)) {
++        const SDL_GPUViewport vpt{0, 0, float(rw), float(rh), 0, 1};
++        SDL_SetGPUViewport(pass, &vpt);
++        const SDL_Rect sc{0, 0, rw, rh};
++        SDL_SetGPUScissor(pass, &sc);
++    }
++    if (pass) {
++        // Dynamic point lights: fragment uniform buffer 1 of terrain_fs / sprite_fs (the designed
++        // terrain and the models push theirs from the same block).
++        SDL_PushGPUFragmentUniformData(cmd, 1, &lightsU_, sizeof lightsU_);
++        if (designed) {
++            q8::tail=landCover8;
++            drawCalls_ += designed_->draw(pass, cmd, terrainVB_, landIB8, terrainRange.second, df, terrainRange.first,
+                                           designed_->viewRocks());
+             if (surroundDraw) {  // the world beyond the map: the ring's mesh through the same shader
+                 DesignedTerrain::Frame rf = df;
+                 rf.surround = 2;
+                 rf.surroundMargin = Surround::margin();
+                 rf.surroundFar = surroundTex_;
+-                drawCalls_ += designed_->draw(pass, cmd, surroundVB_, surroundIB_, surroundRange.second, rf, surroundRange.first);
+-            }
++                q8::tail=edgeCover8;
++                drawCalls_ += designed_->draw(pass, cmd, surroundVB_, edgeIB8, surroundRange.second, rf, surroundRange.first);
++            }
++            q8::tail=0;
+             if (clutterOn_) drawCalls_ += clutter_->draw(pass, cmd, df);
+         } else if (terrainVB_ && terrainIB_ && tileArray_ && tileMap_) {
+             SDL_BindGPUGraphicsPipeline(pass, terrainPipe_);
+@@ -4215,6 +4711,44 @@
+             }
+         }
+         if (!drawn) haze_->draw(cmd, sceneTex_, colorFormat_, hazeDepth, shroudTex, look, hv);
++    }
++    // 모션과 깊이가 있는 프레임에만 시간축 입력을 만든다. UI는 이후의 합성 단계에 남겨 둔다.
++    if(mv9::enabled()){
++        auto& H=mv9::history[this];
++        auto align=[&]()->bool{
++            if(!H.valid || !H.alignPipe || colorFormat_!=mv9::outputFmt || !sceneTex_)return false;
++            SDL_GPUColorTargetInfo ct{};ct.texture=H.aligned;
++            ct.load_op=SDL_GPU_LOADOP_DONT_CARE;ct.store_op=SDL_GPU_STOREOP_STORE;
++            auto* pass9=SDL_BeginGPURenderPass(cmd,&ct,1,nullptr);
++            if(!pass9)return false;
++            SDL_BindGPUGraphicsPipeline(pass9,H.alignPipe);
++            float info[4]={1.f/rw,1.f/rh,H.hasColor?1.f:0.f,0.f};
++            SDL_PushGPUFragmentUniformData(cmd,0,&info,sizeof info);
++            SDL_GPUTextureSamplerBinding sb[3]={{H.hasColor?H.previousColor:sceneTex_,linearClamp_},{sceneTex_,pointClamp_},{H.flow,pointClamp_}};
++            SDL_BindGPUFragmentSamplers(pass9,0,sb,3);
++            SDL_DrawGPUPrimitives(pass9,3,1,0,0);
++            SDL_EndGPURenderPass(pass9);
++            auto* cp=SDL_BeginGPUCopyPass(cmd);
++            if(!cp)return false;
++            SDL_GPUTextureLocation from{},to{};from.texture=sceneTex_;to.texture=H.previousColor;
++            SDL_CopyGPUTextureToTexture(cp,&from,&to,rw,rh,1,false);
++            if(const auto* capture=SDL_getenv("D2K_9_CAPTURE");capture && rw>=1024 && rh>=768 &&
++               (H.frame==std::atoi(capture)||H.frame==std::atoi(capture)+1)){
++                if(!H.inspectColor){
++                    SDL_GPUTransferBufferCreateInfo ti{};ti.usage=SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;ti.size=2*1024*768*8;
++                    H.inspectColor=SDL_CreateGPUTransferBuffer(dev_,&ti);
++                }
++                if(H.inspectColor)for(int k=0;k<2;k++){
++                    SDL_GPUTextureRegion r{};r.texture=k?H.aligned:sceneTex_;r.x=(rw-1024)/2;r.y=(rh-768)/2;r.w=1024;r.h=768;r.d=1;
++                    SDL_GPUTextureTransferInfo dst{};dst.transfer_buffer=H.inspectColor;dst.offset=k*1024*768*8;
++                    SDL_DownloadFromGPUTexture(cp,&r,&dst);H.sampleFrame=H.frame;
++                }
++            }
++            SDL_EndGPUCopyPass(cp);
++            if(H.frame==2)SDL_Log("Q9 previous HDR reprojection %dx%d before UI",rw,rh);
++            return true;
++        };
++        H.hasColor=align();
+     }
+     // D2K_GPU_TIMING=1 (measurement only: stalls the CPU every frame): the 3D pass's GPU time,
+     // submit -> fence (SDL_gpu has no timestamp queries), averaged and logged every 120 frames.

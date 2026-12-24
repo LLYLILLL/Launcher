@@ -1,0 +1,15 @@
+--- a/src/render3d/gpu.cpp
++++ b/src/render3d/gpu.cpp
+@@ -152,6 +152,12 @@
+     const bool aniso = features && !(only && std::strcmp(only, "clamp") == 0);
+     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, clamp);
+     SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, aniso);
++    SDL_GPUVulkanOptions opt7{};
++    if (SDL_getenv("D2K_7_FAST") || SDL_getenv("D2K_7_V1")) {
++        opt7.vulkan_api_version = (1u << 22) | (1u << 12);
++        SDL_SetPointerProperty(p, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER, &opt7);
++        SDL_Log("Q7 Vulkan API 1.1 requested");
++    }
+     SDL_Renderer* r = SDL_CreateRendererWithProperties(p);
+     SDL_DestroyProperties(p);
+     if (r) {

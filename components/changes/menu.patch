@@ -1,0 +1,75 @@
+--- a/src/platform/menu.cpp
++++ b/src/platform/menu.cpp
+@@ -1,4 +1,5 @@
+ #include "platform/menu.hpp"
++#include "campaign_import.hpp"
+ #include "platform/menu_starts.hpp"
+ #include "platform/map_labels.hpp"
+ 
+@@ -225,6 +226,7 @@
+         graphicsScroll_ = 0;
+     }
+     if (p == MenuPage::Load) {
++        legacy_campaign::browser={};
+         slots_ = listSaveSlots(true);  // (with the autosaves)
+         slotScroll_ = 0;
+         slotSel_ = 0;  // the newest save
+@@ -1000,6 +1002,58 @@
+ MenuResult Menu::pageLoad() {
+     MenuResult res;
+     backdrop(back_, 0.45f);
++    auto& orig=legacy_campaign::browser;
++    if (orig.active) {
++        title("원작 저장 불러오기",24,16);
++        std::vector<ListRow> rows;
++        for(const auto& entry:orig.files)
++            rows.push_back({entry.title(), (entry.battle?"전투 중  ·  ":"전략 지도  ·  ")+entry.difficulty(),true});
++        const auto list=st_.r(20,60,330,296);
++        const auto panel=st_.r(362,60,258,296);
++        ui_.panel(panel);
++        const int before=orig.index;
++        if(!rows.empty()) ui_.list(list,rows,orig.index,orig.scroll);
++        else ui_.panel(list);
++        if(before!=orig.index) orig.error.clear();
++        const bool valid=orig.index>=0 && orig.index<int(orig.files.size());
++        const auto* e=valid?&orig.files[orig.index]:nullptr;
++        auto paragraph=[&](const std::string& s,float y,float h,auto color){
++            ui_.wrapped(s,st_.r(375,y,232,h),color,ts_);
++        };
++        if(e) {
++            paragraph(e->battle?"전투 중 저장":"전략 지도 저장",74,29,theme::kTitle);
++            paragraph(e->battle?"해당 임무의 전략 지도로 이동합니다. 전투는 처음부터 다시 시작합니다.":"저장된 가문과 난이도로 해당 임무의 전략 지도를 엽니다.",110,84,theme::kText);
++            paragraph(e->battle?"기지와 유닛을 그대로 이어서 플레이하려면 원작에서 불러오십시오.":"이어서 플레이하려면 전략 지도에서 새로 저장하십시오.",199,78,theme::kDim);
++            paragraph(orig.error.empty()?"기존 저장은 유지됩니다.":orig.error,287,62,orig.error.empty()?theme::kDim:theme::kBad);
++        } else {
++            paragraph("불러올 원작 저장이 없습니다.",74,66,theme::kTitle);
++            paragraph("시작 화면에서 원작 저장을 가져온 뒤 다시 열어 보십시오. 원작 세 가문의 1인 캠페인만 지원합니다.",148,174,theme::kText);
++        }
++        if(ui_.button(st_.r(20,366,96,22),tr("Back")) || ui_.takeBack()) {
++            orig={};
++            return res;
++        }
++        // An explicit button is required even after a double click on the list.
++        if(ui_.button(st_.r(438,366,182,22), e && e->battle?"임무 처음부터":"전략 지도 열기",ButtonStyle::Primary,valid) && e){
++            auto checked=legacy_campaign::read(e->path,true);
++            if(!checked || checked->battle!=e->battle || checked->house!=e->house ||
++               checked->mission!=e->mission || checked->level!=e->level) {
++                orig.error="임무를 확인할 수 없습니다. 원작에서 불러오십시오.";
++                return res;
++            }
++            const auto meta=campaignSaveMeta(e->house,e->mission,e->level,e->title());
++            SDL_Log("Campaign import: map house=%d mission=%d level=%d restart=%d",e->house,e->mission,e->level,int(e->battle));
++            orig={};
++            loadFromGlobe_=false;
++            openCampaignSave(meta);
++        }
++        return res;
++    }
++    if(ui_.button(st_.r(194,366,177,22),"원작 저장 불러오기")) {
++        orig.open();
++        return res;
++    }
++
+     title(tr("Load game"), 24, 16);
+     std::vector<ListRow> rows;
+     // Detail column: what the slot holds ("Campaign map" / "Battle") and when it was saved.

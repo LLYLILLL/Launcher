@@ -1,0 +1,302 @@
+--- a/src/render3d/terrain_v2.cpp
++++ b/src/render3d/terrain_v2.cpp
+@@ -1,3 +1,52 @@
++
++#include <map>
++#include <vector>
++#include <cstring>
++namespace d2k::render3d {
++struct Prev8 {
++    std::vector<unsigned char> last;
++    bool update(const void* data,size_t n){
++        if(last.size()==n && (!n || std::memcmp(last.data(),data,n)==0))return false;
++        last.resize(n);if(n)std::memcpy(last.data(),data,n);
++        return true;
++    }
++};
++struct Static8 {
++    Prev8 view,shadow,first,count;
++    bool updated=false,uploaded=false,full=false;
++    int reused=0;
++};
++inline thread_local std::map<const void*,Static8> memo8;
++}
++#include <map>
++#include <vector>
++#include <cstdint>
++namespace d2k::render3d::q8 {
++struct Mask8 {
++    std::vector<unsigned char> alpha;
++    int w=0,h=0;
++    unsigned long long binary=0,change=0;
++    template<class Dirty> void update(const std::uint32_t* data,int tw,int th,const Dirty& dirty,bool fresh){
++        bool rebuild=fresh||w!=tw||h!=th, b=rebuild, delta=rebuild;
++        w=tw;h=th;
++        auto block=[&](int x,int y,int a,int z){
++            for(int j=y;j<z;++j)for(int i=x;i<a;++i){
++                int k=j*w+i;
++                unsigned char val=static_cast<unsigned char>(data[k]>>24);
++                b|=(alpha[k]==255)!=(val==255);
++                delta|=val!=alpha[k];
++                alpha[k]=val;
++            }
++        };
++        if(rebuild){alpha.resize(w*h); block(0,0,w,h);}
++        else for(auto& r:dirty)block(r.x0,r.y0,r.x1,r.y1);
++        if(b)++binary;
++        if(delta)++change;
++    }
++};
++inline thread_local std::map<const void*,Mask8> masks;
++inline thread_local unsigned int tail=0;
++}
+ #include "render3d/terrain_v2.hpp"
+ 
+ #include "formats/model3d.hpp"
+@@ -38,6 +87,67 @@
+ namespace fs = std::filesystem;
+ 
+ namespace d2k::render3d {
++struct Material8 {
++    SDL_GPUGraphicsPipeline *save=nullptr,*load=nullptr;
++    SDL_GPUTexture* t[3]{};
++    int w=0,h=0,hits=0,uses=0,builds=0;
++    Mat4 vp{};
++    Vec3 sun{},eye{};
++    int surround=0;
++    bool writing=false,ready=false;
++    bool matches(const DesignedTerrain::Frame& f) const {
++        return surround==f.surround && std::memcmp(vp.m,f.viewProj.m,sizeof vp.m)==0 && !std::memcmp(&sun,&f.sun,sizeof sun) &&
++            !std::memcmp(&eye,&f.eye,sizeof eye);
++    }
++    void release(SDL_GPUDevice* dev){
++        ready=false;
++        for(auto& target:t){if(target)SDL_ReleaseGPUTexture(dev,target);target=nullptr;}
++    }
++};
++static std::map<const void*,Material8> materials8;
++static thread_local bool writing8=false;
++void materialDirty8(const DesignedTerrain* d){
++    if(auto it=materials8.find(d);it!=materials8.end()){it->second.ready=false;it->second.hits=0;}
++}
++void materialView8(DesignedTerrain* terr,SDL_GPUDevice* dev,SDL_GPUCommandBuffer* cmd,int w,int h,
++        const DesignedTerrain::Frame& f,SDL_GPUBuffer* vb,SDL_GPUBuffer* ib,Uint32 start,Uint32 count,bool active,SDL_GPUTexture* depth){
++    auto it=materials8.find(terr);if(it==materials8.end())return;
++    auto& v=it->second;
++    if(!depth || !active || !f.photo || !f.reimagined || !f.naturalGrade || !v.save || !v.load || !vb || !ib || !count){
++        v.ready=false;v.hits=0;return;
++    }
++    if(w!=v.w || h!=v.h){v.release(dev);v.w=w;v.h=h;v.hits=0;}
++    if(!v.matches(f)){v.vp=f.viewProj;v.surround=f.surround;v.sun=f.sun;v.eye=f.eye;v.hits=0;v.ready=false;return;}
++    if(v.ready || ++v.hits!=8)return;
++    SDL_GPUColorTargetInfo ct[3]{};
++    for(int i=0;i<3;++i){
++        if(!v.t[i]){
++            SDL_GPUTextureCreateInfo ci{};
++            ci.sample_count=SDL_GPU_SAMPLECOUNT_4;ci.type=SDL_GPU_TEXTURETYPE_2D;ci.width=w;ci.height=h;ci.layer_count_or_depth=1;ci.num_levels=1;
++            ci.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;ci.usage=SDL_GPU_TEXTUREUSAGE_COLOR_TARGET|SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
++            v.t[i]=SDL_CreateGPUTexture(dev,&ci);
++        }
++        if(!v.t[i]){v.release(dev);return;}
++        ct[i].texture=v.t[i];ct[i].load_op=SDL_GPU_LOADOP_CLEAR;ct[i].store_op=SDL_GPU_STOREOP_STORE;
++    }
++    SDL_GPUDepthStencilTargetInfo di{};
++    di.texture=depth;di.clear_depth=1;di.load_op=SDL_GPU_LOADOP_CLEAR;
++    di.store_op=SDL_GPU_STOREOP_DONT_CARE;
++    di.stencil_load_op=SDL_GPU_LOADOP_DONT_CARE;
++    di.stencil_store_op=SDL_GPU_STOREOP_DONT_CARE;
++    auto* pass=SDL_BeginGPURenderPass(cmd,ct,3,&di);
++    if(!pass)return;
++    v.writing=writing8=true;
++    v.ready=terr->draw(pass,cmd,vb,ib,count,f,start,nullptr)==1;
++    v.writing=writing8=false;
++    SDL_EndGPURenderPass(pass);
++    if(v.ready && ++v.builds<=3)SDL_Log("Q9 surface build %d",v.builds);
++}
++
++static std::map<const void*,SDL_GPUGraphicsPipeline*> dark8;
++
++SDL_GPUShader* createOpenTerrain(SDL_GPUDevice*, int);
++SDL_GPUTexture* createGroundTable(SDL_GPUDevice*, int, int);
+ 
+ namespace {
+ 
+@@ -248,16 +358,38 @@
+     if (!photo_ && !photoTried_) {
+         photoTried_ = true;
+         photo_ = PhotoTerrain::create(dev_, aniso_);
++        if (photo_ && gridPipe_[0] && gridPipe_[1] && guide_.res() > 0) {
++            gridMapW_ = guide_.width() / guide_.res() * TerrainGuide::kPx;
++            gridMapH_ = guide_.height() / guide_.res() * TerrainGuide::kPx;
++            // spiceRelH samples p +/- 3.6 at most. The largest input is p/3.6 + 13.
++            // Reserve 64 lattice cells on each side for neighbouring samples and edge extrapolation.
++            const auto span = [](int n) { return int(std::ceil(double(n) / 3.6)) + 128; };
++            const int w = span(gridMapW_), h = span(gridMapH_);
++            if (w <= 2048 && h <= 2048) groundTable_ = createGroundTable(dev_, w, h);
++            if (groundTable_) SDL_Log("KO lattice: %dx%d RGBA32F", w, h);
++        }
+     }
+     return photo_ != nullptr;
+ }
+ 
+ DesignedTerrain::~DesignedTerrain() {
++    memo8.erase(this);
++    if(auto it=materials8.find(this);it!=materials8.end()){
++        auto& h=it->second; h.release(dev_);
++        if(h.save)SDL_ReleaseGPUGraphicsPipeline(dev_,h.save);
++        if(h.load)SDL_ReleaseGPUGraphicsPipeline(dev_,h.load);
++        materials8.erase(it);
++    }
++    if(auto i=dark8.find(this);i!=dark8.end()){if(i->second)SDL_ReleaseGPUGraphicsPipeline(dev_,i->second);dark8.erase(i);}
+     if (cullTB_) SDL_ReleaseGPUTransferBuffer(dev_, cullTB_);
+     for (SDL_GPUBuffer* b : {viewVB_, shadowVB_})
+         if (b) SDL_ReleaseGPUBuffer(dev_, b);
+     for (SDL_GPUTexture* t : {albedoArr_, normalArr_, rockArr_, splatATex_, splatBTex_, spiceTex_, guideTex_})
+         if (t) SDL_ReleaseGPUTexture(dev_, t);
++    if (groundTable_) SDL_ReleaseGPUTexture(dev_, groundTable_);
++    for (auto* pipe : gridPipe_) if (pipe) SDL_ReleaseGPUGraphicsPipeline(dev_, pipe);
++    for (auto* pipe : insidePipe_) if (pipe) SDL_ReleaseGPUGraphicsPipeline(dev_, pipe);
++    if (openPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, openPipe_);
+     if (faithPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, faithPipe_);
+     if (guideSampler_) SDL_ReleaseGPUSampler(dev_, guideSampler_);
+     if (guideMirror_) SDL_ReleaseGPUSampler(dev_, guideMirror_);
+@@ -586,6 +718,49 @@
+         pi.target_info.depth_stencil_format = depthFormat_;
+         pi.target_info.has_depth_stencil_target = true;
+         faithPipe_ = createPipeline(dev_, pi, "terrain_v2 faithPipe");
++        if (faithPipe_ && !SDL_getenv("D2K_KO_STOCK")) {
++            if(SDL_getenv("D2K_9_LAND") && SDL_getenv("D2K_7_FAST") && pi.multisample_state.sample_count==SDL_GPU_SAMPLECOUNT_4 && SDL_GPUTextureSupportsSampleCount(dev_,SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,SDL_GPU_SAMPLECOUNT_4)){
++                auto& mc=materials8[this];
++                if(auto* sh=createOpenTerrain(dev_,6)){
++                    auto p=pi;p.fragment_shader=sh;
++                    SDL_GPUColorTargetDescription t[3]{};
++                    for(auto& k:t)k.format=SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;
++                    p.target_info.num_color_targets=3;p.target_info.color_target_descriptions=t;
++                    mc.save=createPipeline(dev_,p,"material write");SDL_ReleaseGPUShader(dev_,sh);
++                }
++                if(auto* sh=createOpenTerrain(dev_,7)){
++                    auto p=pi;p.fragment_shader=sh;
++                    mc.load=createPipeline(dev_,p,"material read");SDL_ReleaseGPUShader(dev_,sh);
++                }
++            }
++            if(SDL_getenv("D2K_8_MESH"))if(auto* fs8=createOpenTerrain(dev_,5)){
++                pi.fragment_shader=fs8; dark8[this]=createPipeline(dev_,pi,"terrain8 black");
++                SDL_ReleaseGPUShader(dev_,fs8);
++            }
++            if (auto* open = createOpenTerrain(dev_, 0)) {
++                pi.fragment_shader = open;
++                openPipe_ = createPipeline(dev_, pi, "terrain_v2 open");
++                SDL_ReleaseGPUShader(dev_, open);
++            }
++            if (!topDown_ && !SDL_getenv("D2K_KO_GENERIC")) {
++                for (int i=0; i<2; ++i) {
++                    if (auto* fs3 = createOpenTerrain(dev_, i+1)) {
++                        pi.fragment_shader = fs3;
++                        insidePipe_[i] = createPipeline(dev_, pi, "terrain_v2 inside");
++                        SDL_ReleaseGPUShader(dev_, fs3);
++                    }
++                }
++                if (insidePipe_[0] && !SDL_getenv("D2K_KO_NO_GRID")) {
++                    for (int i=0; i<2; ++i) {
++                        if (auto* gridFs = createOpenTerrain(dev_, i+3)) {
++                            pi.fragment_shader = gridFs;
++                            gridPipe_[i] = createPipeline(dev_, pi, "terrain_v2 grid");
++                            SDL_ReleaseGPUShader(dev_, gridFs);
++                        }
++                    }
++                }
++            }
++        }
+         if (!faithPipe_) SDL_Log("3D terrain: faithful pipeline failed: %s", SDL_GetError());
+     }
+     for (SDL_GPUShader* sh : {vs, fs})
+@@ -1416,6 +1591,14 @@
+ }
+ 
+ void DesignedTerrain::prepare(SDL_GPUCommandBuffer* cmd) {
++    if(SDL_getenv("D2K_8_STATIC")){
++        auto& prev=memo8[this];
++        prev.updated=instDirty_ || !culledShadow_ || !staticUploaded_ || !shadowVB_;
++        prev.updated|=prev.shadow.update(shadowInst_.data(),shadowInst_.size()*sizeof(RockInst));
++        prev.updated|=prev.first.update(shadowSet_.first,sizeof shadowSet_.first);
++        prev.updated|=prev.count.update(shadowSet_.count,sizeof shadowSet_.count);
++    }
++    if(!staticUploaded_ || splatDirty_ || spiceDirty_ || guideDirty_)materialDirty8(this);
+     uploadCulled(cmd);
+     if (staticUploaded_ && !splatDirty_ && !spiceDirty_ && !instDirty_ && !guideDirty_) return;
+     std::vector<SDL_GPUTransferBuffer*> temps;
+@@ -1536,7 +1719,43 @@
+     };
+     const bool faith = faithfulActive() && faithPipe_ && guideTex_;
+     if (vb && ib && indexCount > 0) {
+-        SDL_BindGPUGraphicsPipeline(pass, faith ? faithPipe_ : terrainPipe_);
++        const bool openView = faith && openPipe_ && !f.shroudOn;
++        if (openView && !f.bake) {
++            static const bool logged = [](){ SDL_Log("KO terrain: open"); return true; }();
++            (void)logged;
++        }
++        // f.surround == 2 draws the outer ring, which uses its own mask and samples.
++        const bool inside = faith && !topDown_ && !f.bake && f.surround != 2 &&
++                            f.reimagined && f.naturalGrade && f.photo && photo_;
++        auto* selected = inside ? insidePipe_[f.shroudOn ? 1 : 0] : nullptr;
++        const bool grid = inside && groundTable_ && f.mapW <= float(gridMapW_) && f.mapH <= float(gridMapH_) && gridPipe_[f.shroudOn ? 1 : 0];
++        if (grid) {
++            selected = gridPipe_[f.shroudOn ? 1 : 0];
++            static const bool gridLog = [](){ SDL_Log("KO ground: cached lattice"); return true; }();
++            (void)gridLog;
++        }
++
++        Material8* mc=nullptr;
++        if(grid && SDL_getenv("D2K_9_LAND")){
++            auto it=materials8.find(this);
++            if(it!=materials8.end())mc=&it->second;
++        }
++
++        if(!mc && writing8) return 0;
++        if(mc && mc->writing)selected=mc->save;
++        // 동적 모래 지형 패치는 고정 표면에 담지 않는다.
++        const bool hit8=mc && !mc->writing && mc->ready && mc->matches(f) && f.patch.count==0;
++        if(hit8)selected=mc->load;
++        if (selected) {
++            if (f.shroudOn) {
++                static const bool fogLog = [](){ SDL_Log("KO interior: fog"); return true; }();
++                (void)fogLog;
++            } else {
++                static const bool openLog = [](){ SDL_Log("KO interior: open"); return true; }();
++                (void)openLog;
++            }
++        }
++        SDL_BindGPUGraphicsPipeline(pass, selected ? selected : (openView ? openPipe_ : (faith ? faithPipe_ : terrainPipe_)));
+         bindLightGrid(pass, f.lightGrid, lightFallback_, dev_);
+         SDL_PushGPUVertexUniformData(cmd, 0, &vu, sizeof vu);
+         Terrain2FU fu{};
+@@ -1613,9 +1832,27 @@
+             }
+             SDL_PushGPUFragmentUniformData(cmd, 2, &u3, sizeof u3);
+         }
++        if (grid) sb[8].texture = groundTable_;
+         SDL_BindGPUFragmentSamplers(pass, 0, sb, faith ? 13 : 7);
+-        SDL_DrawGPUIndexedPrimitives(pass, indexCount, 1, firstIndex, 0, 0);
+-        ++calls;
++        if(mc && mc->writing){
++            SDL_DrawGPUIndexedPrimitives(pass,indexCount,1,firstIndex,0,0);
++            return 1;
++        }
++        if(hit8){
++            SDL_BindGPUFragmentStorageTextures(pass,0,mc->t,3);
++            if(++mc->uses==1)SDL_Log("Q9 visibility reuse %dx%d",mc->w,mc->h);
++        }
++        const Uint32 n8=faith && f.shroudOn && f.reimagined && q8::tail && dark8[this] &&
++            (f.surround!=2 || (f.lights && f.lights->storm[0]>.5f && f.lights->edge[0]>=.5f))?q8::tail:0;
++        if(indexCount>n8){SDL_DrawGPUIndexedPrimitives(pass,indexCount-n8,1,firstIndex,0,0);++calls;}
++        if(n8){
++            SDL_BindGPUGraphicsPipeline(pass,dark8[this]);
++            SDL_PushGPUVertexUniformData(cmd,0,&vu,sizeof vu);
++            SDL_DrawGPUIndexedPrimitives(pass,n8,1,firstIndex+indexCount-n8,0,0);++calls;
++            static bool printed[2]={}; bool edge8=f.surround==2;
++            if(!printed[edge8]){printed[edge8]=true;SDL_Log("Q8_black %d %u",int(edge8),n8);}
++            SDL_BindGPUGraphicsPipeline(pass,selected?selected:faithPipe_);
++        }
+         if (f.surround != 2) calls += f.patch.draw(pass);
+     }
+     SDL_GPUBuffer* ivb = rocks ? rocks->vb : instVB_;
