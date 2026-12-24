@@ -82,7 +82,7 @@
  #include "render3d/renderer3d.hpp"
  
  #include "render/decor_props.hpp"
-@@ -40,6 +118,251 @@
+@@ -40,6 +118,284 @@
  #include <cstring>
  
  namespace d2k::render3d {
@@ -239,10 +239,10 @@
 +struct Span {
 +    float x0,y0,z0,x1,y1,z1;
 +    Uint32 start,n;
-+    bool visible(const Mat4& m) const {
++    bool visible(const Mat4& m,float reach=1.f) const {
 +        for(int k=0;k<4;++k){
 +            float s=(k&1)?-1.f:1.f;
-+            auto p=[&](int c){return m.at(3,c)+s*m.at(k/2,c);};
++            auto p=[&](int c){return reach*m.at(3,c)+s*m.at(k/2,c);};
 +            float x=p(0),y=p(1),z=p(2);
 +            if(x*(x>=0?x1:x0)+y*(y>=0?y1:y0)+z*(z>=0?z1:z0)+p(3)<-1.f) return false;
 +        }
@@ -261,54 +261,87 @@
 +    std::vector<Uint32> ring;
 +    SDL_GPUBuffer* ib=nullptr;
 +    Range source{},choose{};
-+    Mat4 prior{},view{};
++    Mat4 view{};
 +    Uint32 dark=0;
 +    unsigned long long serial=0;
-+    bool stream=false, logged=false, valid=false, was=false, priorFog=false;
-+    void clear(SDL_GPUDevice* d){if(ib)SDL_ReleaseGPUBuffer(d,ib);ib=nullptr; valid=false; was=false; }
++    bool logged=false,valid=false,priorFog=false;
++    std::vector<Span> bounds;
++    std::vector<Uint32> outside;
++    Uint32 rebuilds=0, moves=0;
++    void clear(SDL_GPUDevice* d){
++        if(ib)SDL_ReleaseGPUBuffer(d,ib);
++        ib=nullptr;valid=false;bounds.clear();outside.clear();
++    }
 +    bool active(const Mat4& m,Range r) const {
-+        return valid && source==r && !std::memcmp(view.m,m.m,sizeof(m.m));
++        return valid && ib && source==r && !std::memcmp(view.m,m.m,sizeof(m.m));
 +    }
 +    template<typename Vert> void prepare(SDL_GPUDevice* d,SDL_GPUCopyPass* cp,const Mat4& m,
 +          const Vert& verts,const std::vector<Uint32>& idx,Range range,int W,int H,bool edge,bool fog,const Mask8* mask){
-+        const auto stamp=!edge && mask?mask->binary:0;
-+        if(active(m,range)&&stamp==serial&&priorFog==fog)return;
++        // 분리한 모든 묶음이 아직 시야 밖이면 같은 인덱스 버퍼를 쓴다.
++        // 새 픽셀이 들어오면 해당 프레임에서 즉시 새 버퍼를 만든다.
++        const auto stamp=!edge && fog && mask?mask->binary:0;
++        if(valid && source==range && stamp==serial && priorFog==fog){
++            if(!std::memcmp(view.m,m.m,sizeof(m.m)))return;
++            bool covered=true;
++            for(auto id:outside)if(bounds[id].visible(m)){covered=false;break;}
++            if(covered){
++                view=m;
++                if(++moves==90)SDL_Log("Q11 mesh reuse edge %d frames %u rebuilds %u",int(edge),moves,rebuilds);
++                return;
++            }
++        }
 +        valid=false;
 +        if(idx.empty() || !range.second || range.first+range.second>idx.size())return;
-+        // 움직이는 동안 매 프레임 큰 버퍼를 새로 채우지 않는다.
-+        if(!was || std::memcmp(prior.m,m.m,sizeof(m.m))){was=true;prior=m;return;}
-+        if(source==range && stamp!=serial && !edge) {
-+            // 시야 경계가 이동할 때는 원래 경로로 전환하고 변동이 멎은 후에 재구성한다.
-+            serial=stamp;return;
++        // 변경 중인 마스크를 쓰지 않는다. 그림자와 기본 렌더링용 버퍼는 유지한다.
++        if(source==range && stamp!=serial && !edge){serial=stamp;return;}
++        if(source!=range || bounds.empty()){
++            bounds.clear();
++            bounds.reserve((range.second+95)/96);
++            const Uint32 end=range.first+range.second;
++            for(Uint32 i=range.first;i<end;){
++                const auto n=std::min<Uint32>(96,end-i);
++                const auto& v=verts[idx[i]];
++                Span box{v.x,v.y,v.z,v.x,v.y,v.z,i,n};
++                for(Uint32 j=i+1;j<i+n;++j){
++                    const auto& t=verts[idx[j]];
++                    box.x0=std::min(box.x0,t.x);box.y0=std::min(box.y0,t.y);box.z0=std::min(box.z0,t.z);
++                    box.x1=std::max(box.x1,t.x);box.y1=std::max(box.y1,t.y);box.z1=std::max(box.z1,t.z);
++                }
++                bounds.push_back(box);
++                i+=n;
++            }
 +        }
 +        source=range;serial=stamp;priorFog=fog;
-+        std::vector<Uint32> lith,cover;
-+        auto end=range.first+range.second;
-+        for(Uint32 i=range.first;i<end;){
-+            Uint32 n=std::min<Uint32>(96,end-i);
-+            const auto& v=verts[idx[i]];
-+            Span a{v.x,v.y,v.z,v.x,v.y,v.z,i,n};
-+            for(Uint32 j=i+1;j<i+n;++j){
-+                const auto& t=verts[idx[j]];
-+                a.x0=std::min(a.x0,t.x);a.y0=std::min(a.y0,t.y);a.z0=std::min(a.z0,t.z);
-+                a.x1=std::max(a.x1,t.x);a.y1=std::max(a.y1,t.y);a.z1=std::max(a.z1,t.z);
-+            }
-+            if(a.visible(m)){
-+                auto& list=(fog && a.hidden(mask,W,H,edge))?cover:lith;
-+                list.insert(list.end(),idx.begin()+i,idx.begin()+i+n);
-+            }
-+            i+=n;
++        outside.clear();
++        std::vector<Uint32> lit,cover;
++        lit.reserve(bounds.size());
++        Uint32 count=0;dark=0;
++        for(Uint32 i=0;i<bounds.size();++i){
++            const auto& box=bounds[i];
++            if(!box.visible(m,1.125f)){outside.push_back(i);continue;}
++            if(fog && box.hidden(mask,W,H,edge)){cover.push_back(i);dark+=box.n;}
++            else lit.push_back(i);
++            count+=box.n;
 +        }
-+        dark=Uint32(cover.size());
-+        lith.insert(lith.end(),cover.begin(),cover.end());
-+        if(lith.empty() || (!dark&&lith.size()==range.second))return;
-+        auto bytes=Uint32(lith.size()*4);
++        if(!count)return;
++        if(!dark && count==range.second){
++            if(ib)SDL_ReleaseGPUBuffer(d,ib);
++            ib=nullptr;view=m;valid=true;return;
++        }
++        ++rebuilds;
++        auto bytes=Uint32(count*sizeof(Uint32));
 +        SDL_GPUTransferBufferCreateInfo info{SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,bytes,0};
 +        auto* tb=SDL_CreateGPUTransferBuffer(d,&info);
 +        if(!tb)return;
 +        auto* ptr=SDL_MapGPUTransferBuffer(d,tb,false);
 +        if(!ptr){SDL_ReleaseGPUTransferBuffer(d,tb);return;}
-+        std::memcpy(ptr,lith.data(),bytes);
++        // 선별한 인덱스를 전송 버퍼에 한 번만 복사하고 원래 순서를 유지한다.
++        auto* dst11=static_cast<Uint32*>(ptr);
++        for(auto* list:{&lit,&cover})for(auto id:*list){
++            const auto& box=bounds[id];
++            std::memcpy(dst11,idx.data()+box.start,box.n*sizeof(Uint32));
++            dst11+=box.n;
++        }
 +        SDL_UnmapGPUTransferBuffer(d,tb);
 +        SDL_GPUBufferCreateInfo bi{};bi.usage=SDL_GPU_BUFFERUSAGE_INDEX;bi.size=bytes;
 +        auto* next=SDL_CreateGPUBuffer(d,&bi);
@@ -317,7 +350,7 @@
 +            SDL_GPUBufferRegion dst{next,0,bytes};
 +            SDL_UploadToGPUBuffer(cp,&src,&dst,false);
 +            if(ib)SDL_ReleaseGPUBuffer(d,ib);
-+            ib=next; view=m; choose={0,Uint32(lith.size())};valid=true;
++            ib=next; view=m; choose={0,count};valid=true;
 +            if(!logged){
 +                SDL_Log("Q8_mesh %d indices %u submitted %u black %u",int(edge),range.second,choose.second,dark);
 +                logged=true;
@@ -334,7 +367,7 @@
  
  namespace {
  // The sand smoke's floor under full shroud (world px): the sand's level (Terrain: sand 0, plateaus and cliffs above).
-@@ -181,6 +504,16 @@
+@@ -181,6 +537,16 @@
  }
  
  Renderer3D::~Renderer3D() {
@@ -351,7 +384,7 @@
      releaseTargets();
      if (weldTex_) SDL_DestroyTexture(weldTex_);
      if (glareGlowTex_) SDL_DestroyTexture(glareGlowTex_);
-@@ -626,6 +959,7 @@
+@@ -626,6 +992,7 @@
  }
  
  void Renderer3D::releaseTargets() {
@@ -359,7 +392,7 @@
      releaseRadar();
      for (SDL_Texture** t : {&sceneSdl_, &sceneSdl2_}) {
          if (*t) SDL_DestroyTexture(*t);
-@@ -2969,6 +3303,11 @@
+@@ -2969,6 +3336,11 @@
      for (int j = -2; j <= 2; ++j)
          for (int i = -2; i <= 2; ++i) gsum += terrain_.height(want.cx + i * 64.0f, want.cy + j * 64.0f);
      CameraPose pose = want;
@@ -371,7 +404,7 @@
      constrainPose(pose.yaw, pose.tilt);
      cam_.setShake(o.shakeX, o.shakeY);
      cam_.setViewport(viewW, viewH);
-@@ -3231,6 +3570,11 @@
+@@ -3231,6 +3603,11 @@
          SDL_UploadToGPUTexture(cp, &src, &reg, false);
          temps.push_back(tb);
      };
@@ -383,7 +416,7 @@
      SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
      if (!smallTexturesUploaded_) {
          smallTexturesUploaded_ = true;
-@@ -3284,6 +3628,8 @@
+@@ -3284,6 +3661,8 @@
      if (o.epicSandworm && o.effects && o.effects->hasWormSand()) uploadWormSand(cp, *o.effects);
      if (terrainDirty_) {
          radarDirty_ = true;
@@ -392,7 +425,7 @@
          terrainDirty_ = false;
          const auto& tv = terrain_.vertices();
          const auto& ti = terrain_.indices();
-@@ -3327,6 +3673,10 @@
+@@ -3327,6 +3706,10 @@
      if (surroundOn_ && (surroundNew_ || surroundDirty_)) {
          const auto& sv = surround_.vertices();
          const auto& si = surround_.indices();
@@ -403,7 +436,7 @@
          if (surroundNew_) {
              if (surroundVB_) SDL_ReleaseGPUBuffer(dev_, surroundVB_);
              if (surroundIB_) SDL_ReleaseGPUBuffer(dev_, surroundIB_);
-@@ -3381,6 +3731,17 @@
+@@ -3381,6 +3764,17 @@
          SDL_GPUTransferBufferLocation src{spriteTB_, 0};
          SDL_GPUBufferRegion reg{spriteVB_, 0, bytes};
          SDL_UploadToGPUBuffer(cp, &src, &reg, true);
@@ -421,7 +454,7 @@
      }
      SDL_EndGPUCopyPass(cp);
      for (auto* tb : temps) SDL_ReleaseGPUTransferBuffer(dev_, tb);
-@@ -3507,7 +3868,13 @@
+@@ -3507,7 +3901,13 @@
          sti.store_op = SDL_GPU_STOREOP_STORE;
          sti.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
          sti.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
@@ -436,7 +469,7 @@
              SDL_BindGPUGraphicsPipeline(sp, terrainDepthPipe_);
              TerrainVU lvu;
              std::memcpy(lvu.viewProj, lightVP.m, sizeof lvu.viewProj);
-@@ -3517,7 +3884,6 @@
+@@ -3517,7 +3917,6 @@
              SDL_GPUBufferBinding ib{terrainIB_, 0};
              SDL_BindGPUIndexBuffer(sp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
              SDL_DrawGPUIndexedPrimitives(sp, terrainRange.second, 1, terrainRange.first, 0, 0);
@@ -444,7 +477,7 @@
              ++drawCalls_;
              if (surroundDraw) {  // the land beyond the map casts shadows too (same pipeline, same vertex layout)
                  SDL_GPUBufferBinding svb{surroundVB_, 0};
-@@ -3527,8 +3893,57 @@
+@@ -3527,8 +3926,57 @@
                  SDL_DrawGPUIndexedPrimitives(sp, surroundRange.second, 1, surroundRange.first, 0, 0);
                  ++drawCalls_;
              }
@@ -504,7 +537,7 @@
              if (drawModels) drawCalls_ += models_->drawShadowDepth(sp, cmd, mf);
              if (drawWild) drawCalls_ += wild3d_->drawDepth(sp, cmd, lightVP, shadowFmt_, true);
              SDL_EndGPURenderPass(sp);
-@@ -3677,7 +4092,13 @@
+@@ -3677,7 +4125,13 @@
              ev.maskH = shroudMaskH;
              ev.dt = dt;
              ev.maskSnap = shroud_ && shroud_->snapped();
@@ -518,7 +551,7 @@
          }
      }
  
-@@ -3774,7 +4195,18 @@
+@@ -3774,7 +4228,18 @@
      mf.viewProj = rc.viewProj();
      mf.eye = rc.eye();
      const bool drawModels = frame_.drawModels, drawWild = frame_.drawWild;
@@ -538,7 +571,7 @@
      const bool surroundDraw = frame_.surroundDraw;
      const Mat4& lightVP = frame_.lightVP;
      const float (&shadowU)[4] = frame_.shadowU;
-@@ -3805,7 +4237,7 @@
+@@ -3805,7 +4270,7 @@
      dti.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
      // A half-size depth of the scene from the camera (terrain, rocks, models, animals through their depth-only
      // pipelines) into `target`: the ambient occlusion's pre-pass, also the Sandstorm shroud's (render3d/shroud_haze3d.*).
@@ -547,7 +580,7 @@
          SDL_GPUDepthStencilTargetInfo ad{};
          ad.texture = target;
          ad.clear_depth = 1;
-@@ -3823,23 +4255,23 @@
+@@ -3823,23 +4288,23 @@
          SDL_PushGPUVertexUniformData(cmd, 0, &avu, sizeof avu);
          SDL_GPUBufferBinding avb{terrainVB_, 0};
          SDL_BindGPUVertexBuffers(ap, 0, &avb, 1);
@@ -575,7 +608,7 @@
              ModelFrame amf = mf;
              amf.lightViewProj = vp;
              amf.shadowFormat = shadowFmt_;
-@@ -3850,6 +4282,63 @@
+@@ -3850,6 +4315,63 @@
          SDL_EndGPURenderPass(ap);
          return true;
      };
@@ -639,7 +672,7 @@
      // Ambient occlusion (docs/3d-mode.md "Ambient occlusion"; render3d/ssao.*): a half-size depth of the scene
      // from the camera (terrain, rocks, models through their depth-only pipelines), the occlusion from it and its
      // blur; the scene pass's lit shaders then scale their sky light by it (PointLightsU::ssao).
-@@ -3918,18 +4407,6 @@
+@@ -3918,18 +4440,6 @@
      // With the pass on, the lit shaders darken only the innermost part of the shroud's soft band (shroudLit) and the
      // storm's edge covers the rest: lit ground between its dust. (Set before anything lit is drawn this frame.)
      lightsU_.storm[0] = hazeDepth ? 1.0f : 0.0f;
@@ -658,7 +691,7 @@
              DesignedTerrain::Frame df;
              df.viewProj = vp;
              df.eye = E;
-@@ -3958,15 +4435,34 @@
+@@ -3958,15 +4468,34 @@
              df.time = float(double(w.gameTicks()) / 20.0);
              df.surround = surroundDraw ? 1 : 0;
              df.linearMirror = linearMirror_;
@@ -696,7 +729,7 @@
              if (clutterOn_) drawCalls_ += clutter_->draw(pass, cmd, df);
          } else if (terrainVB_ && terrainIB_ && tileArray_ && tileMap_) {
              SDL_BindGPUGraphicsPipeline(pass, terrainPipe_);
-@@ -4215,6 +4711,44 @@
+@@ -4215,6 +4744,44 @@
              }
          }
          if (!drawn) haze_->draw(cmd, sceneTex_, colorFormat_, hazeDepth, shroudTex, look, hv);

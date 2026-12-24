@@ -1,6 +1,6 @@
 # 소스와 호환 조건
 
-이 프로젝트는 기존 휴대용 한국어판 전용입니다. OpenD2K와 GruntMods의 공식 제품이 아니며 양측의 설치 관리자나 업데이트 서비스를 변경하지 않습니다. 호환 대상은 Windows x64, OpenD2K 0.0.7과 GruntMods 1.6.7 자료를 갖춘 6번 및 7번 휴대용 설치본입니다. 임의로 수정한 원본 자료는 파일 검사에서 거부될 수 있습니다.
+이 프로젝트는 기존 휴대용 한국어판 전용입니다. OpenD2K와 GruntMods의 공식 제품이 아니며 양측의 설치 관리자나 업데이트 서비스를 변경하지 않습니다. 호환 대상은 Windows x64, OpenD2K 0.0.7과 GruntMods 1.6.7 자료를 갖춘 6~8번 휴대용 설치본입니다. 임의로 수정한 원본 자료는 파일 검사에서 거부될 수 있습니다.
 
 ## 런처
 
@@ -17,15 +17,15 @@ New-Item -ItemType Directory -Path build -Force | Out-Null
 
 관리 창은 `.local/portable/UpdateCenter.exe`에서 폴더 내 Python 3.13과 루트의 `tools`를 사용합니다. 내장 Python의 모듈 검색 경로에 `../../../tools`가 필요합니다. 공개키는 `tools/release-public.xml`에 있습니다. 배포자 전용 서명키는 제공하지 않습니다.
 
-## 8번 실행 모듈 재현
+## 9번 실행 모듈 재현
 
-엔진 변경분은 [기준 소스](https://github.com/OpenD2K/opend2k/tree/b46ca2504b9ae0bc8c8cc1977cd97715ada5a1b2)와 [한국어 소스](https://github.com/LLYLILLL/OpenD2K-Korean/tree/ko-8)에 적용합니다. 원본 저작권과 [GPL 라이선스](LICENSE), [추가 허가](LICENSE-EXCEPTION.md)를 따릅니다. 원작 게임 자료와 별도 에셋은 각 권리자의 자료입니다.
+엔진 변경분은 [기준 소스](https://github.com/OpenD2K/opend2k/tree/b46ca2504b9ae0bc8c8cc1977cd97715ada5a1b2)와 [한국어 소스](https://github.com/LLYLILLL/OpenD2K-Korean/tree/ko-9)에 적용합니다. 원본 저작권과 [GPL 라이선스](LICENSE), [추가 허가](LICENSE-EXCEPTION.md)를 따릅니다. 원작 게임 자료와 별도 에셋은 각 권리자의 자료입니다.
 
 Windows x64, PowerShell 7, Visual Studio 18 C++ Build Tools, Windows SDK와 dxc, CMake, Ninja, Git을 사용합니다. 다음은 개발용 작업 폴더를 준비하는 예입니다.
 
 ```powershell
-git clone --branch ko-8 https://github.com/LLYLILLL/OpenD2K-Korean.git build-ko
-git clone --branch render-8 https://github.com/LLYLILLL/Launcher.git launcher-src
+git clone --branch ko-9 https://github.com/LLYLILLL/OpenD2K-Korean.git build-ko
+git clone --branch render-9 https://github.com/LLYLILLL/Launcher.git launcher-src
 Copy-Item launcher-src/components build-ko/ -Recurse
 Copy-Item launcher-src/tools/Build-Renderer.ps1,launcher-src/tools/generate_renderer.py,launcher-src/tools/generate_view.py build-ko/tools/
 Copy-Item launcher-src/cmake/Renderer.cmake build-ko/cmake/

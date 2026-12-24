@@ -117,7 +117,7 @@
 +
 +struct Material8 {
 +    int rows=0;
-+    SDL_GPUGraphicsPipeline *save=nullptr,*load=nullptr;
++    SDL_GPUGraphicsPipeline *save=nullptr,*load=nullptr,*depthOnly=nullptr;
 +    SDL_GPUTexture* t[3]{};
 +    int w=0,h=0,hits=0,uses=0,builds=0;
 +    Mat4 vp{};
@@ -189,7 +189,7 @@
  
  namespace {
  
-@@ -248,16 +423,38 @@
+@@ -248,16 +423,39 @@
      if (!photo_ && !photoTried_) {
          photoTried_ = true;
          photo_ = PhotoTerrain::create(dev_, aniso_);
@@ -213,6 +213,7 @@
 +        auto& h=it->second; h.release(dev_);
 +        if(h.save)SDL_ReleaseGPUGraphicsPipeline(dev_,h.save);
 +        if(h.load)SDL_ReleaseGPUGraphicsPipeline(dev_,h.load);
++        if(h.depthOnly)SDL_ReleaseGPUGraphicsPipeline(dev_,h.depthOnly);
 +        materials8.erase(it);
 +    }
 +    if(auto i=dark8.find(this);i!=dark8.end()){if(i->second)SDL_ReleaseGPUGraphicsPipeline(dev_,i->second);dark8.erase(i);}
@@ -228,7 +229,7 @@
      if (faithPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, faithPipe_);
      if (guideSampler_) SDL_ReleaseGPUSampler(dev_, guideSampler_);
      if (guideMirror_) SDL_ReleaseGPUSampler(dev_, guideMirror_);
-@@ -586,6 +783,50 @@
+@@ -586,6 +784,58 @@
          pi.target_info.depth_stencil_format = depthFormat_;
          pi.target_info.has_depth_stencil_target = true;
          faithPipe_ = createPipeline(dev_, pi, "terrain_v2 faithPipe");
@@ -250,6 +251,14 @@
 +            }
 +            if(SDL_getenv("D2K_8_MESH"))if(auto* fs8=createOpenTerrain(dev_,5)){
 +                pi.fragment_shader=fs8; dark8[this]=createPipeline(dev_,pi,"terrain8 black");
++                if(auto it=materials8.find(this);it!=materials8.end()){
++                    auto primed=pi;
++                    auto noColor=ctd;
++                    noColor.blend_state.enable_color_write_mask=true;
++                    noColor.blend_state.color_write_mask=0;
++                    primed.target_info.color_target_descriptions=&noColor;
++                    it->second.depthOnly=createPipeline(dev_,primed,"terrain depth");
++                }
 +                SDL_ReleaseGPUShader(dev_,fs8);
 +            }
 +            if (auto* open = createOpenTerrain(dev_, 0)) {
@@ -279,7 +288,7 @@
          if (!faithPipe_) SDL_Log("3D terrain: faithful pipeline failed: %s", SDL_GetError());
      }
      for (SDL_GPUShader* sh : {vs, fs})
-@@ -1416,6 +1657,14 @@
+@@ -1416,6 +1666,14 @@
  }
  
  void DesignedTerrain::prepare(SDL_GPUCommandBuffer* cmd) {
@@ -294,7 +303,7 @@
      uploadCulled(cmd);
      if (staticUploaded_ && !splatDirty_ && !spiceDirty_ && !instDirty_ && !guideDirty_) return;
      std::vector<SDL_GPUTransferBuffer*> temps;
-@@ -1536,7 +1785,44 @@
+@@ -1536,7 +1794,44 @@
      };
      const bool faith = faithfulActive() && faithPipe_ && guideTex_;
      if (vb && ib && indexCount > 0) {
@@ -340,7 +349,7 @@
          bindLightGrid(pass, f.lightGrid, lightFallback_, dev_);
          SDL_PushGPUVertexUniformData(cmd, 0, &vu, sizeof vu);
          Terrain2FU fu{};
-@@ -1613,9 +1899,45 @@
+@@ -1613,9 +1908,58 @@
              }
              SDL_PushGPUFragmentUniformData(cmd, 2, &u3, sizeof u3);
          }
@@ -358,6 +367,19 @@
 +        }
 +        const Uint32 n8=faith && f.shroudOn && f.reimagined && q8::tail && dark8[this] &&
 +            (f.surround!=2 || (f.lights && f.lights->storm[0]>.5f && f.lights->edge[0]>=.5f))?q8::tail:0;
++        // 같은 정점 프로그램, 같은 4배 MSAA 샘플, 같은 깊이 버퍼를 사용한다.
++        // 현재 카메라의 가시 표면만 고비용 재질 셰이더를 통과하도록 한다.
++        if(mc && mc->depthOnly && !hit8 && !mc->writing && !f.shroudOn && !f.patch.count){
++            SDL_BindGPUGraphicsPipeline(pass,mc->depthOnly);
++            SDL_PushGPUVertexUniformData(cmd,0,&vu,sizeof vu);
++            SDL_DrawGPUIndexedPrimitives(pass,indexCount,1,firstIndex,0,0);
++            ++calls;
++            static const bool note11=[](){SDL_Log("Q11 terrain depth");return true;}();
++            (void)note11;
++            SDL_BindGPUGraphicsPipeline(pass,selected);
++            bindLightGrid(pass,f.lightGrid,lightFallback_,dev_);
++            SDL_BindGPUFragmentSamplers(pass,0,sb,13);
++        }
 +        if(indexCount>n8){
 +            const bool partial=hit8 && mc->rows<mc->h;
 +            if(partial){
