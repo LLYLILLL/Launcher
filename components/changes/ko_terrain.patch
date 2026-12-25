@@ -53,7 +53,7 @@
  #include "render3d/terrain_v2.hpp"
  
  #include "formats/model3d.hpp"
-@@ -35,9 +84,135 @@
+@@ -35,9 +84,139 @@
  #pragma clang diagnostic pop
  #endif
  
@@ -116,6 +116,9 @@
 +}
 +
 +struct Material8 {
++    SDL_GPUGraphicsPipeline* world[2]{};
++    bool coefficients = false;
++    unsigned worldDraws = 0;
 +    int rows=0;
 +    SDL_GPUGraphicsPipeline *save=nullptr,*load=nullptr,*depthOnly=nullptr;
 +    SDL_GPUTexture* t[3]{};
@@ -185,11 +188,12 @@
 +static std::map<const void*,SDL_GPUGraphicsPipeline*> dark8;
 +
 +SDL_GPUShader* createOpenTerrain(SDL_GPUDevice*, int);
-+SDL_GPUTexture* createGroundTable(SDL_GPUDevice*, int, int);
++SDL_GPUTexture* createGroundTable(SDL_GPUDevice*, int, int, bool);
++SDL_GPUShader* createWorldTerrain(SDL_GPUDevice*, bool);
  
  namespace {
  
-@@ -248,16 +423,39 @@
+@@ -248,16 +427,51 @@
      if (!photo_ && !photoTried_) {
          photoTried_ = true;
          photo_ = PhotoTerrain::create(dev_, aniso_);
@@ -200,7 +204,17 @@
 +            // Reserve 64 lattice cells on each side for neighbouring samples and edge extrapolation.
 +            const auto span = [](int n) { return int(std::ceil(double(n) / 3.6)) + 128; };
 +            const int w = span(gridMapW_), h = span(gridMapH_);
-+            if (w <= 2048 && h <= 2048) groundTable_ = createGroundTable(dev_, w, h);
++            if (w <= 2048 && h <= 2048) {
++                const auto owner = materials8.find(this);
++                if (owner != materials8.end() && owner->second.world[0] && owner->second.world[1]) {
++                    groundTable_ = createGroundTable(dev_, w, h, true);
++                    owner->second.coefficients = groundTable_ != nullptr;
++                    if (groundTable_)
++                        SDL_Log("KO world materials: %dx%d, extra %u bytes", w, h, unsigned(w*h*16));
++                }
++                // 확장 격자를 만들 수 없으면 원래 크기의 스파이스 격자를 사용한다.
++                if (!groundTable_) groundTable_ = createGroundTable(dev_, w, h, false);
++            }
 +            if (groundTable_) SDL_Log("KO lattice: %dx%d RGBA32F", w, h);
 +        }
      }
@@ -211,6 +225,8 @@
 +    memo8.erase(this);
 +    if(auto it=materials8.find(this);it!=materials8.end()){
 +        auto& h=it->second; h.release(dev_);
++        for (auto* pipeline : h.world)
++            if (pipeline) SDL_ReleaseGPUGraphicsPipeline(dev_, pipeline);
 +        if(h.save)SDL_ReleaseGPUGraphicsPipeline(dev_,h.save);
 +        if(h.load)SDL_ReleaseGPUGraphicsPipeline(dev_,h.load);
 +        if(h.depthOnly)SDL_ReleaseGPUGraphicsPipeline(dev_,h.depthOnly);
@@ -229,7 +245,7 @@
      if (faithPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, faithPipe_);
      if (guideSampler_) SDL_ReleaseGPUSampler(dev_, guideSampler_);
      if (guideMirror_) SDL_ReleaseGPUSampler(dev_, guideMirror_);
-@@ -586,6 +784,58 @@
+@@ -586,6 +800,70 @@
          pi.target_info.depth_stencil_format = depthFormat_;
          pi.target_info.has_depth_stencil_target = true;
          faithPipe_ = createPipeline(dev_, pi, "terrain_v2 faithPipe");
@@ -281,6 +297,18 @@
 +                            gridPipe_[i] = createPipeline(dev_, pi, "terrain_v2 grid");
 +                            SDL_ReleaseGPUShader(dev_, gridFs);
 +                        }
++                        // 셰이더의 부동소수점 결합 순서가 장치별로 다르다.
++                        const auto owner = materials8.find(this);
++                        const auto props = SDL_GetGPUDeviceProperties(dev_);
++                        const char* vendor = SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_NAME_STRING, "");
++                        if (owner != materials8.end() && SDL_strstr(vendor, "NVIDIA") &&
++                            !SDL_getenv("D2K_NO_WORLD_CACHE") && !SDL_getenv("D2K_7_FAST")) {
++                            if (auto* worldFs = createWorldTerrain(dev_, i != 0)) {
++                                pi.fragment_shader = worldFs;
++                                owner->second.world[i] = createPipeline(dev_, pi, "terrain world materials");
++                                SDL_ReleaseGPUShader(dev_, worldFs);
++                            }
++                        }
 +                    }
 +                }
 +            }
@@ -288,7 +316,7 @@
          if (!faithPipe_) SDL_Log("3D terrain: faithful pipeline failed: %s", SDL_GetError());
      }
      for (SDL_GPUShader* sh : {vs, fs})
-@@ -1416,6 +1666,14 @@
+@@ -1416,6 +1694,14 @@
  }
  
  void DesignedTerrain::prepare(SDL_GPUCommandBuffer* cmd) {
@@ -303,7 +331,7 @@
      uploadCulled(cmd);
      if (staticUploaded_ && !splatDirty_ && !spiceDirty_ && !instDirty_ && !guideDirty_) return;
      std::vector<SDL_GPUTransferBuffer*> temps;
-@@ -1536,7 +1794,44 @@
+@@ -1536,7 +1822,49 @@
      };
      const bool faith = faithfulActive() && faithPipe_ && guideTex_;
      if (vb && ib && indexCount > 0) {
@@ -334,6 +362,11 @@
 +        if(mc && mc->writing)selected=mc->save;
 +        // 동적 모래 지형 패치는 고정 표면에 담지 않는다.
 +        const bool hit8=mc && !mc->writing && mc->ready && mc->matches(f) && f.patch.count==0;
++        if (mc && mc->coefficients && !mc->writing && !hit8 && !f.patch.count) {
++            selected = mc->world[f.shroudOn ? 1 : 0];
++            if (++mc->worldDraws == 1 || mc->worldDraws == 90)
++                SDL_Log("KO world materials draw %u fog %d", mc->worldDraws, int(f.shroudOn));
++        }
 +        auto* direct10=selected;
 +        if(hit8)selected=mc->load;
 +        if (selected) {
@@ -349,7 +382,7 @@
          bindLightGrid(pass, f.lightGrid, lightFallback_, dev_);
          SDL_PushGPUVertexUniformData(cmd, 0, &vu, sizeof vu);
          Terrain2FU fu{};
-@@ -1613,9 +1908,58 @@
+@@ -1613,9 +1941,58 @@
              }
              SDL_PushGPUFragmentUniformData(cmd, 2, &u3, sizeof u3);
          }

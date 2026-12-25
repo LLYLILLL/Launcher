@@ -1,6 +1,6 @@
 # 소스와 호환 조건
 
-이 프로젝트는 기존 휴대용 한국어판 전용입니다. OpenD2K와 GruntMods의 공식 제품이 아니며 양측의 설치 관리자나 업데이트 서비스를 변경하지 않습니다. 호환 대상은 Windows x64, OpenD2K 0.0.7과 GruntMods 1.6.7 자료를 갖춘 6~9번 휴대용 설치본입니다. 임의로 수정한 원본 자료는 파일 검사에서 거부될 수 있습니다.
+이 프로젝트는 기존 휴대용 한국어판 전용입니다. OpenD2K와 GruntMods의 공식 제품이 아니며 양측의 설치 관리자나 업데이트 서비스를 변경하지 않습니다. 호환 대상은 Windows x64, OpenD2K 0.0.7과 GruntMods 1.6.7 자료를 갖춘 6~10번 휴대용 설치본입니다. 임의로 수정한 원본 자료는 파일 검사에서 거부될 수 있습니다.
 
 ## 런처
 
@@ -17,17 +17,17 @@ New-Item -ItemType Directory -Path build -Force | Out-Null
 
 관리 창은 `.local/portable/UpdateCenter.exe`에서 폴더 내 Python 3.13과 루트의 `tools`를 사용합니다. 내장 Python의 모듈 검색 경로에 `../../../tools`가 필요합니다. 공개키는 `tools/release-public.xml`에 있습니다. 배포자 전용 서명키는 제공하지 않습니다.
 
-## 10번 실행 모듈 재현
+## 11번 실행 모듈 재현
 
-엔진 변경분은 [기준 소스](https://github.com/OpenD2K/opend2k/tree/b46ca2504b9ae0bc8c8cc1977cd97715ada5a1b2)와 [한국어 소스](https://github.com/LLYLILLL/OpenD2K-Korean/tree/ko-10)에 적용합니다. 원본 저작권과 [GPL 라이선스](LICENSE), [추가 허가](LICENSE-EXCEPTION.md)를 따릅니다. 원작 게임 자료와 별도 에셋은 각 권리자의 자료입니다.
+엔진 변경분은 [기준 소스](https://github.com/OpenD2K/opend2k/tree/b46ca2504b9ae0bc8c8cc1977cd97715ada5a1b2)와 [한국어 소스](https://github.com/LLYLILLL/OpenD2K-Korean/tree/ko-11)에 적용합니다. 원본 저작권과 [GPL 라이선스](LICENSE), [추가 허가](LICENSE-EXCEPTION.md)를 따릅니다. 원작 게임 자료와 별도 에셋은 각 권리자의 자료입니다.
 
 Windows x64, PowerShell 7, Visual Studio 18 C++ Build Tools, Windows SDK와 dxc, CMake, Ninja, Git을 사용합니다. 다음은 개발용 작업 폴더를 준비하는 예입니다.
 
 ```powershell
-git clone --branch ko-10 https://github.com/LLYLILLL/OpenD2K-Korean.git build-ko
-git clone --branch render-10 https://github.com/LLYLILLL/Launcher.git launcher-src
+git clone --branch ko-11 https://github.com/LLYLILLL/OpenD2K-Korean.git build-ko
+git clone --branch render-11 https://github.com/LLYLILLL/Launcher.git launcher-src
 Copy-Item launcher-src/components build-ko/ -Recurse
-Copy-Item launcher-src/tools/Build-Renderer.ps1,launcher-src/tools/generate_renderer.py,launcher-src/tools/generate_view.py build-ko/tools/
+Copy-Item launcher-src/tools/Build-Renderer.ps1,launcher-src/tools/generate_renderer.py,launcher-src/tools/generate_view.py,launcher-src/tools/world_material.py,launcher-src/tools/test_world_material.py build-ko/tools/
 Copy-Item launcher-src/cmake/Renderer.cmake build-ko/cmake/
 Set-Location build-ko
 git -c core.autocrlf=true clone --branch v0.0.7 --depth 1 https://github.com/OpenD2K/opend2k.git .local/upstream
@@ -43,3 +43,17 @@ git -C .local/upstream rev-parse HEAD
 | `.local/tooling/glslang-16.6.0/bin/glslang.exe` | glslang 16.6.0 |
 
 `./tools/Build-Renderer.ps1`을 실행합니다. 패치는 별도 작업 폴더의 파일에만 적용됩니다. 생성된 실행 파일은 `.local/work/ko007/release/d2k-ko.exe`입니다. 직접 빌드한 실행 파일에는 배포 서명이 없습니다. 기존 설치의 서명 검사를 해제하지 마십시오.
+
+## 지형 재질 캐시
+
+지도의 XZ 좌표를 기준으로 노이즈 격자의 각 셀에 두 행의 시작값과 가로 변화량을 저장합니다. 각 픽셀의 원래 좌표에서 보간합니다. 고주파수 무늬와 시점에 따라 달라지는 음영, 자원 분포는 현재 프레임에서 처리합니다. 표는 지도에서 지형 텍스처를 준비할 때 한 번 생성하고 지형을 해제할 때 함께 반환합니다.
+
+기존 스파이스 굴곡 격자의 아래에 같은 크기의 RGBA32F 영역을 추가합니다. 두 영역은 같은 텍스처와 바인딩을 공유합니다. 활성화에는 NVIDIA Vulkan과 기존 지형 격자, 사진 지형, 자연색, 3D Reimagined 설정이 필요합니다. 고정 시점에서 완성된 표면을 재사용할 수 있으면 그 경로가 우선합니다. 셰이더 또는 텍스처 준비에 실패하면 기존 경로가 유지됩니다.
+
+빌드 후 생성한 두 지형 셰이더와 격자 좌표를 검사합니다.
+
+```powershell
+& .\.local\portable\python\python.exe -B -X utf8 tools/test_world_material.py
+```
+
+진단 시 해당 프로세스에서 환경 변수 `D2K_NO_WORLD_CACHE`에 `1`을 설정하면 새 월드 재질 캐시만 비활성화됩니다. 기존 고정 시점 캐시와 스파이스 굴곡 격자는 유지됩니다. 비교가 끝난 뒤에는 해당 변수가 없는 새 프로세스에서 실행하십시오.

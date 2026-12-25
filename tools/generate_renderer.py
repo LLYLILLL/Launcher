@@ -5,6 +5,11 @@ import hashlib
 import subprocess
 import re
 import json
+import importlib.util
+
+_spec = importlib.util.spec_from_file_location('world_material', Path(__file__).with_name('world_material.py'))
+world_material = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(world_material)
 
 ROOT = Path(__file__).resolve().parents[1]
 GPU = ROOT/'.local/upstream/src/render3d'
@@ -264,6 +269,7 @@ def build(dxc):
             raise ValueError('기준 셰이더 오류')
         spv,dxil=compile_shader(path,entry,dxc)
         h+=array('koSpv_'+entry,spv)+array('koDxil_'+entry,dxil)
+    world=''
     for label,shader in (('open',base),('fog',code)):
         path=write('terrain_interior_'+label+'.hlsl',interior(shader))
         spv,dxil=compile_shader(path,'terrain3_fs',dxc,'-inside-'+label)
@@ -271,7 +277,14 @@ def build(dxc):
         path=write('terrain_lattice_'+label+'.hlsl',interior_samples(lattice_source(interior(shader))))
         spv,_=compile_shader(path,'terrain3_fs',dxc,'-grid-'+label)
         h+=array('koGrid_'+label,spv)
-    write('ko_shaders.inc',h+build_table(base,dxc))
+        terrain=world_material.material(path.read_text('utf8'))
+        path=write('world_'+label+'.hlsl',terrain)
+        spv,_=compile_shader(path,'terrain3_fs',dxc,'-world-'+label)
+        world+=array('koWorld_'+label,spv)
+    table=world_material.table(base)
+    spv,_=compile_shader(write('world_grid.hlsl',table),'ko_grid_fs',dxc,'-world')
+    world+=array('koWorldTable',spv)
+    write('ko_shaders.inc',h+build_table(base,dxc)+world)
     cpp=once(source('shader_blobs.cpp'),'#include <cstddef>','#include <cstddef>\n#include "ko_shaders.inc"')
     cpp=once(cpp,'    SDL_GPUShader* s = SDL_CreateGPUShader(dev, &ci);','''
     SDL_GPUShader* s = nullptr;
