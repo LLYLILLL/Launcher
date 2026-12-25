@@ -82,7 +82,7 @@
  #include "render3d/renderer3d.hpp"
  
  #include "render/decor_props.hpp"
-@@ -40,6 +118,284 @@
+@@ -40,6 +118,285 @@
  #include <cstring>
  
  namespace d2k::render3d {
@@ -239,12 +239,12 @@
 +struct Span {
 +    float x0,y0,z0,x1,y1,z1;
 +    Uint32 start,n;
-+    bool visible(const Mat4& m,float reach=1.f) const {
++    bool visible(const Mat4& m,float reach=1.f,float padding=1.f) const {
 +        for(int k=0;k<4;++k){
 +            float s=(k&1)?-1.f:1.f;
 +            auto p=[&](int c){return reach*m.at(3,c)+s*m.at(k/2,c);};
 +            float x=p(0),y=p(1),z=p(2);
-+            if(x*(x>=0?x1:x0)+y*(y>=0?y1:y0)+z*(z>=0?z1:z0)+p(3)<-1.f) return false;
++            if(x*(x>=0?x1:x0)+y*(y>=0?y1:y0)+z*(z>=0?z1:z0)+p(3)<-padding) return false;
 +        }
 +        return true;
 +    }
@@ -276,17 +276,18 @@
 +        return valid && ib && source==r && !std::memcmp(view.m,m.m,sizeof(m.m));
 +    }
 +    template<typename Vert> void prepare(SDL_GPUDevice* d,SDL_GPUCopyPass* cp,const Mat4& m,
-+          const Vert& verts,const std::vector<Uint32>& idx,Range range,int W,int H,bool edge,bool fog,const Mask8* mask){
++          const Vert& verts,const std::vector<Uint32>& idx,Range range,int W,int H,bool edge,bool fog,const Mask8* mask,bool sun=false){
++        const float pad=sun ? 0.002f : 1.f;
 +        // 분리한 모든 묶음이 아직 시야 밖이면 같은 인덱스 버퍼를 쓴다.
 +        // 새 픽셀이 들어오면 해당 프레임에서 즉시 새 버퍼를 만든다.
 +        const auto stamp=!edge && fog && mask?mask->binary:0;
 +        if(valid && source==range && stamp==serial && priorFog==fog){
 +            if(!std::memcmp(view.m,m.m,sizeof(m.m)))return;
 +            bool covered=true;
-+            for(auto id:outside)if(bounds[id].visible(m)){covered=false;break;}
++            for(auto id:outside)if(bounds[id].visible(m,1.f,pad)){covered=false;break;}
 +            if(covered){
 +                view=m;
-+                if(++moves==90)SDL_Log("Q11 mesh reuse edge %d frames %u rebuilds %u",int(edge),moves,rebuilds);
++                if(++moves==90)SDL_Log(sun ? "Q12 shadow reuse edge %d frames %u rebuilds %u" : "Q11 mesh reuse edge %d frames %u rebuilds %u",int(edge),moves,rebuilds);
 +                return;
 +            }
 +        }
@@ -318,7 +319,7 @@
 +        Uint32 count=0;dark=0;
 +        for(Uint32 i=0;i<bounds.size();++i){
 +            const auto& box=bounds[i];
-+            if(!box.visible(m,1.125f)){outside.push_back(i);continue;}
++            if(!box.visible(m,1.125f,pad)){outside.push_back(i);continue;}
 +            if(fog && box.hidden(mask,W,H,edge)){cover.push_back(i);dark+=box.n;}
 +            else lit.push_back(i);
 +            count+=box.n;
@@ -352,14 +353,14 @@
 +            if(ib)SDL_ReleaseGPUBuffer(d,ib);
 +            ib=next; view=m; choose={0,count};valid=true;
 +            if(!logged){
-+                SDL_Log("Q8_mesh %d indices %u submitted %u black %u",int(edge),range.second,choose.second,dark);
++                SDL_Log(sun ? "Q12 sunlight edge %d indices %u submitted %u black %u" : "Q8_mesh %d indices %u submitted %u black %u",int(edge),range.second,choose.second,dark);
 +                logged=true;
 +            }
 +        }
 +        SDL_ReleaseGPUTransferBuffer(d,tb);
 +    }
 +};
-+struct View {Mesh land,edge;};
++struct View {Mesh land,edge,sunLand,sunEdge;};
 +static std::map<const void*,View> views;
 +static bool enabled(){ static const bool on=SDL_getenv("D2K_8_MESH")!=nullptr;return on; }
 +}
@@ -367,7 +368,7 @@
  
  namespace {
  // The sand smoke's floor under full shroud (world px): the sand's level (Terrain: sand 0, plateaus and cliffs above).
-@@ -181,6 +537,16 @@
+@@ -181,6 +538,17 @@
  }
  
  Renderer3D::~Renderer3D() {
@@ -378,13 +379,14 @@
 +        sun8.erase(it);
 +    }
 +    if(auto it=q8::views.find(this);it!=q8::views.end()){
-+        it->second.land.clear(dev_);it->second.edge.clear(dev_);q8::views.erase(it);
++        it->second.land.clear(dev_);it->second.edge.clear(dev_);
++        it->second.sunLand.clear(dev_);it->second.sunEdge.clear(dev_);q8::views.erase(it);
 +    }
 +    q8::masks.erase(shroud_.get());
      releaseTargets();
      if (weldTex_) SDL_DestroyTexture(weldTex_);
      if (glareGlowTex_) SDL_DestroyTexture(glareGlowTex_);
-@@ -626,6 +992,7 @@
+@@ -626,6 +994,7 @@
  }
  
  void Renderer3D::releaseTargets() {
@@ -392,7 +394,7 @@
      releaseRadar();
      for (SDL_Texture** t : {&sceneSdl_, &sceneSdl2_}) {
          if (*t) SDL_DestroyTexture(*t);
-@@ -2969,6 +3336,11 @@
+@@ -2969,6 +3338,11 @@
      for (int j = -2; j <= 2; ++j)
          for (int i = -2; i <= 2; ++i) gsum += terrain_.height(want.cx + i * 64.0f, want.cy + j * 64.0f);
      CameraPose pose = want;
@@ -404,7 +406,7 @@
      constrainPose(pose.yaw, pose.tilt);
      cam_.setShake(o.shakeX, o.shakeY);
      cam_.setViewport(viewW, viewH);
-@@ -3231,6 +3603,11 @@
+@@ -3231,6 +3605,11 @@
          SDL_UploadToGPUTexture(cp, &src, &reg, false);
          temps.push_back(tb);
      };
@@ -416,27 +418,28 @@
      SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
      if (!smallTexturesUploaded_) {
          smallTexturesUploaded_ = true;
-@@ -3284,6 +3661,8 @@
+@@ -3284,6 +3663,8 @@
      if (o.epicSandworm && o.effects && o.effects->hasWormSand()) uploadWormSand(cp, *o.effects);
      if (terrainDirty_) {
          radarDirty_ = true;
-+        if(q8::enabled()) q8::views[this].land.clear(dev_);
++        if(q8::enabled()){auto& q=q8::views[this];q.land.clear(dev_);q.sunLand.clear(dev_);}
 +        materialDirty8(designed_.get());
          terrainDirty_ = false;
          const auto& tv = terrain_.vertices();
          const auto& ti = terrain_.indices();
-@@ -3327,6 +3706,10 @@
+@@ -3327,6 +3708,11 @@
      if (surroundOn_ && (surroundNew_ || surroundDirty_)) {
          const auto& sv = surround_.vertices();
          const auto& si = surround_.indices();
 +        if(q8::enabled()){
-+            auto& e=q8::views[this].edge; e.clear(dev_);
++            auto& q=q8::views[this];q.sunEdge.clear(dev_);
++            auto& e=q.edge; e.clear(dev_);
 +            if(surroundNew_) e.ring.assign(si.begin(),si.end());
 +        }
          if (surroundNew_) {
              if (surroundVB_) SDL_ReleaseGPUBuffer(dev_, surroundVB_);
              if (surroundIB_) SDL_ReleaseGPUBuffer(dev_, surroundIB_);
-@@ -3381,6 +3764,17 @@
+@@ -3381,6 +3767,24 @@
          SDL_GPUTransferBufferLocation src{spriteTB_, 0};
          SDL_GPUBufferRegion reg{spriteVB_, 0, bytes};
          SDL_UploadToGPUBuffer(cp, &src, &reg, true);
@@ -451,10 +454,17 @@
 +            w.width()*32,w.height()*32,false,o.showShroud && mask,mask);
 +        if(surroundOn_)x.edge.prepare(dev_,cp,cullVP,surround_.vertices(),x.edge.ring,surround_.drawRange(far8),
 +            w.width()*32,w.height()*32,true,o.showShroud && o.sandstormShroud && mask,mask);
++        // 화면 밖 지형도 그림자를 드리운다. 카메라의 범위와 안개 마스크를 사용하지 않는다.
++        if(shadowPass){
++            x.sunLand.prepare(dev_,cp,lightFit,terrain_.vertices(),terrain_.indices(),terrain_.drawRange(far8),
++                0,0,false,false,nullptr,true);
++            if(surroundOn_)x.sunEdge.prepare(dev_,cp,lightFit,surround_.vertices(),x.edge.ring,surround_.drawRange(far8),
++                0,0,true,false,nullptr,true);
++        }
      }
      SDL_EndGPUCopyPass(cp);
      for (auto* tb : temps) SDL_ReleaseGPUTransferBuffer(dev_, tb);
-@@ -3507,7 +3901,13 @@
+@@ -3507,28 +3911,90 @@
          sti.store_op = SDL_GPU_STOREOP_STORE;
          sti.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
          sti.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
@@ -466,19 +476,35 @@
 +            if (clutterOn_) drawCalls_ += clutter_->drawShadow(sp, cmd, lightVP, shadowFmt_);
 +        };
 +        auto staticSun8=[&](SDL_GPURenderPass* sp){
++            auto* mainIB=terrainIB_;
++            auto* rimIB=surroundIB_;
++            auto mainRange=terrainRange, rimRange=surroundRange;
++            if(q8::enabled() && designed && terrain_.reimagined() && cullMarginNdc_==0){
++                auto& x=q8::views[this];
++                if(x.sunLand.active(lightVP,terrainRange)){mainIB=x.sunLand.ib;mainRange=x.sunLand.choose;}
++                if(surroundDraw && x.sunEdge.active(lightVP,surroundRange)){rimIB=x.sunEdge.ib;rimRange=x.sunEdge.choose;}
++            }
              SDL_BindGPUGraphicsPipeline(sp, terrainDepthPipe_);
              TerrainVU lvu;
              std::memcpy(lvu.viewProj, lightVP.m, sizeof lvu.viewProj);
-@@ -3517,7 +3917,6 @@
-             SDL_GPUBufferBinding ib{terrainIB_, 0};
+             SDL_PushGPUVertexUniformData(cmd, 0, &lvu, sizeof lvu);
+             SDL_GPUBufferBinding vb{terrainVB_, 0};
+             SDL_BindGPUVertexBuffers(sp, 0, &vb, 1);
+-            SDL_GPUBufferBinding ib{terrainIB_, 0};
++            SDL_GPUBufferBinding ib{mainIB, 0};
              SDL_BindGPUIndexBuffer(sp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-             SDL_DrawGPUIndexedPrimitives(sp, terrainRange.second, 1, terrainRange.first, 0, 0);
+-            SDL_DrawGPUIndexedPrimitives(sp, terrainRange.second, 1, terrainRange.first, 0, 0);
 -            drawCalls_ += wormSand_.draw(sp);
++            SDL_DrawGPUIndexedPrimitives(sp, mainRange.second, 1, mainRange.first, 0, 0);
              ++drawCalls_;
              if (surroundDraw) {  // the land beyond the map casts shadows too (same pipeline, same vertex layout)
                  SDL_GPUBufferBinding svb{surroundVB_, 0};
-@@ -3527,8 +3926,57 @@
-                 SDL_DrawGPUIndexedPrimitives(sp, surroundRange.second, 1, surroundRange.first, 0, 0);
+                 SDL_BindGPUVertexBuffers(sp, 0, &svb, 1);
+-                SDL_GPUBufferBinding sib{surroundIB_, 0};
++                SDL_GPUBufferBinding sib{rimIB, 0};
+                 SDL_BindGPUIndexBuffer(sp, &sib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+-                SDL_DrawGPUIndexedPrimitives(sp, surroundRange.second, 1, surroundRange.first, 0, 0);
++                SDL_DrawGPUIndexedPrimitives(sp, rimRange.second, 1, rimRange.first, 0, 0);
                  ++drawCalls_;
              }
 -            if (designed) drawCalls_ += designed_->drawShadow(sp, cmd, lightVP, shadowFmt_, designed_->shadowRocks());
@@ -537,7 +563,7 @@
              if (drawModels) drawCalls_ += models_->drawShadowDepth(sp, cmd, mf);
              if (drawWild) drawCalls_ += wild3d_->drawDepth(sp, cmd, lightVP, shadowFmt_, true);
              SDL_EndGPURenderPass(sp);
-@@ -3677,7 +4125,13 @@
+@@ -3677,7 +4143,13 @@
              ev.maskH = shroudMaskH;
              ev.dt = dt;
              ev.maskSnap = shroud_ && shroud_->snapped();
@@ -551,7 +577,7 @@
          }
      }
  
-@@ -3774,7 +4228,18 @@
+@@ -3774,7 +4246,18 @@
      mf.viewProj = rc.viewProj();
      mf.eye = rc.eye();
      const bool drawModels = frame_.drawModels, drawWild = frame_.drawWild;
@@ -571,7 +597,7 @@
      const bool surroundDraw = frame_.surroundDraw;
      const Mat4& lightVP = frame_.lightVP;
      const float (&shadowU)[4] = frame_.shadowU;
-@@ -3805,7 +4270,7 @@
+@@ -3805,7 +4288,7 @@
      dti.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
      // A half-size depth of the scene from the camera (terrain, rocks, models, animals through their depth-only
      // pipelines) into `target`: the ambient occlusion's pre-pass, also the Sandstorm shroud's (render3d/shroud_haze3d.*).
@@ -580,7 +606,7 @@
          SDL_GPUDepthStencilTargetInfo ad{};
          ad.texture = target;
          ad.clear_depth = 1;
-@@ -3823,23 +4288,23 @@
+@@ -3823,23 +4306,23 @@
          SDL_PushGPUVertexUniformData(cmd, 0, &avu, sizeof avu);
          SDL_GPUBufferBinding avb{terrainVB_, 0};
          SDL_BindGPUVertexBuffers(ap, 0, &avb, 1);
@@ -608,7 +634,7 @@
              ModelFrame amf = mf;
              amf.lightViewProj = vp;
              amf.shadowFormat = shadowFmt_;
-@@ -3850,6 +4315,63 @@
+@@ -3850,6 +4333,63 @@
          SDL_EndGPURenderPass(ap);
          return true;
      };
@@ -672,7 +698,7 @@
      // Ambient occlusion (docs/3d-mode.md "Ambient occlusion"; render3d/ssao.*): a half-size depth of the scene
      // from the camera (terrain, rocks, models through their depth-only pipelines), the occlusion from it and its
      // blur; the scene pass's lit shaders then scale their sky light by it (PointLightsU::ssao).
-@@ -3918,18 +4440,6 @@
+@@ -3918,18 +4458,6 @@
      // With the pass on, the lit shaders darken only the innermost part of the shroud's soft band (shroudLit) and the
      // storm's edge covers the rest: lit ground between its dust. (Set before anything lit is drawn this frame.)
      lightsU_.storm[0] = hazeDepth ? 1.0f : 0.0f;
@@ -691,7 +717,7 @@
              DesignedTerrain::Frame df;
              df.viewProj = vp;
              df.eye = E;
-@@ -3958,15 +4468,34 @@
+@@ -3958,15 +4486,34 @@
              df.time = float(double(w.gameTicks()) / 20.0);
              df.surround = surroundDraw ? 1 : 0;
              df.linearMirror = linearMirror_;
@@ -729,7 +755,7 @@
              if (clutterOn_) drawCalls_ += clutter_->draw(pass, cmd, df);
          } else if (terrainVB_ && terrainIB_ && tileArray_ && tileMap_) {
              SDL_BindGPUGraphicsPipeline(pass, terrainPipe_);
-@@ -4215,6 +4744,44 @@
+@@ -4215,6 +4762,44 @@
              }
          }
          if (!drawn) haze_->draw(cmd, sceneTex_, colorFormat_, hazeDepth, shroudTex, look, hv);

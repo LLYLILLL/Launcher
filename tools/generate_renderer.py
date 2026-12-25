@@ -64,6 +64,42 @@ def interior(hlsl):
     return a+b
 
 
+def filter_terrain_guide(s):
+    a=s.index('float4 guideX(')
+    x=s.index('{',a)
+    y=s.index('\n}',x)
+    assert 'if (sk.y < 1.5) return guideAt(p, mapSize, texPerPx, lod);' in s[x:y]
+    s=s[:x+1]+'''
+    // 지도 안쪽에서는 바깥 지형의 혼합 계수가 항상 0이다.
+    return guideAt(p, mapSize, texPerPx, lod);'''+s[y:]
+    # 원래 선형 표본은 0.5 레벨을 넘을 때만 사용한다. 나머지 5표본 필터는 그대로 둔다.
+    a=s.index('float4 guideAt(')
+    x=s.index('    const float4 lin =',a)
+    y=s.index('    const float2 size =',x)
+    assert 'if (lod >= 1.0) return lin;' in s[x:y]
+    s=s[:x]+'''    if (lod >= 1.0) return T3Guide.SampleLevel(T3GuideSamp, p / mapSize, lod);
+'''+s[y:]
+    old='    return lerp(r, lin, smoothstep(0.5, 1.0, lod));'
+    assert s.count(old)==1
+    s=s.replace(old,'''    [branch] if (lod <= 0.5) return r;
+    const float4 lin = T3Guide.SampleLevel(T3GuideSamp, p / mapSize, lod);
+'''+old)
+    return s
+
+
+def interior_samples(s):
+    s=filter_terrain_guide(s)
+    a='const bool relief = near.a > 0.0 || lod >= 2.0;'
+    b='if (near.b > 0.0 && spiceOut > 0.0)'
+    assert s.count(a)==s.count(b)==1
+    # 원본 높이 지도는 한 칸 32텍셀, 범위 여유 두 칸. 낮은 해상도 자료의 기존 판정을 보존한다.
+    s=s.replace(a,'''const bool relief = lod >= 2.0 || near.a > (tpp >= 1.0 ? 0.5 : 0.0);''')
+    # 향신료 분포를 읽는 최대 거리 22.5 + 18 + 32는 세 칸의 96px 이내다.
+    # 닿을 수 있는 지점은 원래 세 칸 마스크의 네 모서리가 모두 1이다.
+    s=s.replace(b,'if (near.b > 0.5 && spiceOut > 0.0)')
+    return s
+
+
 def lattice_source(hlsl):
     """셀 위치에만 의존하는 무늬의 네 꼭짓점을 GPU에서 미리 계산한다."""
     if 'Texture2D<float4> T3Far : register(t8, space2);' not in hlsl:
@@ -232,7 +268,7 @@ def build(dxc):
         path=write('terrain_interior_'+label+'.hlsl',interior(shader))
         spv,dxil=compile_shader(path,'terrain3_fs',dxc,'-inside-'+label)
         h+=array('koInside_'+label,spv)
-        path=write('terrain_lattice_'+label+'.hlsl',lattice_source(interior(shader)))
+        path=write('terrain_lattice_'+label+'.hlsl',interior_samples(lattice_source(interior(shader))))
         spv,_=compile_shader(path,'terrain3_fs',dxc,'-grid-'+label)
         h+=array('koGrid_'+label,spv)
     write('ko_shaders.inc',h+build_table(base,dxc))
