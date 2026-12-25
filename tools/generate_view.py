@@ -41,6 +41,22 @@ def fix_msaa(p):
     assert converted==reads and len(reads)>=3
     p.write_bytes(struct.pack('<%dI'%len(w),*w))
 
+def once(s,k,v):
+    if s.count(k)!=1:raise ValueError(k)
+    return s.replace(k,v)
+
+# Only used for opaque PBR draws checked by the model uploader and draw queue.
+def program(src):
+    a=src.index('float4 model_pbr_fs(')
+    i=src.index('\n}',a)
+    s=src[a:i+2]
+    s=s[:s.index('    if (i.params.w')]+s[s.index('    float4 c = i.color;'):]
+    s=once(s,'if (t.a < 0.5) discard;','')
+    s=s[:s.index('    if (mWalkMode.w')]+s[s.index('    if (i.pbr.z'):]
+    s=s[:s.index('    if (mDust.z')]+s[s.index('    if (rockK > 0.0)'):]
+    assert 'discard;' not in s
+    return src[:a]+'[earlydepthstencil]\n'+s
+
 def generate():
     manifest=json.loads((SRC/'shaders.json').read_bytes())
     DEST.mkdir(exist_ok=True,parents=True)
@@ -48,13 +64,19 @@ def generate():
         blob=DEST/(key+'.spv')
         entry=item['entry']
         stage='vert' if entry.endswith('_vs') else 'frag'
+        src=SRC/'hlsl'/(key+'.hlsl')
+        if key=='solidCode15':
+            src=DEST/(key+'.hlsl')
+            src.write_text(program((BASE/'src/render3d/shaders.hlsl').read_text('utf-8-sig')),'utf8',newline='\n')
         cmd=[GLSL,'-D','-V','--target-env',item['target'],'--auto-sampled-textures','-S',stage,
-             '-e',entry,'--source-entrypoint',entry,'-o',blob,SRC/'hlsl'/(key+'.hlsl')]
+             '-e',entry,'--source-entrypoint',entry,'-o',blob,src]
         subprocess.run(cmd,check=True,stdout=subprocess.DEVNULL)
         if key=='load8':fix_msaa(blob)
         value=blob.read_bytes()
         if hashlib.sha256(value).hexdigest()!=item['digest']:raise ValueError('컴파일 결과 불일치 '+key)
         lines=[','.join(str(b) for b in value[i:i+40])+',' for i in range(0,len(value),40)]
+        if key=='solidCode15':
+            lines=[''.join(f'0x{b:02x},' for b in value[i:i+40]) for i in range(0,len(value),40)]
         (DEST/(key+'.inc')).write_text('alignas(4) static constexpr unsigned char '+key+'[] = {\n'+'\n'.join(lines)+'\n};\n','ascii')
     print(len(manifest),'개 셰이더 일치')
     for patch in sorted((SRC/'changes').glob('*.patch')):
@@ -64,6 +86,9 @@ def generate():
         target.write_text(original,'utf8',newline='\n')
         subprocess.run(['git','apply','--no-index','--whitespace=nowarn','-p'+str(len(Path(path).parts)),str(patch)],cwd=DEST,check=True,
                        env=dict(os.environ,GIT_CEILING_DIRECTORIES=str(DEST.parent.resolve())))
+    models=DEST/'models.cpp'
+    marker='#include "solidCode15.inc"'
+    models.write_text(once(models.read_text('utf8'),marker,(DEST/'solidCode15.inc').read_text('ascii').rstrip()),'utf8',newline='\n')
     (DEST/'ko_blobs.cpp').write_text((SRC/'ko_blobs.cpp.in').read_text('utf8'),'utf8')
     (DEST/'campaign_import.hpp').write_text((SRC/'campaign_import.hpp').read_text('utf8'),'utf8')
 if __name__=='__main__':generate()

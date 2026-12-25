@@ -103,5 +103,10 @@
     "entry": "terrain3_fs",
     "target": "vulkan1.1",
     "digest": "9442fadd7345fdc3ce1de7c22d0488020cd8872b3cc53b7b2df15a4e6660aa21"
+  },
+  "solidCode15": {
+    "entry": "model_pbr_fs",
+    "target": "vulkan1.0",
+    "digest": "4cf0916ac5105095b02765423f4324957ae4e25ee9dbc42f40fe2df99320fb91"
   }
 }

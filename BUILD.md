@@ -1,6 +1,6 @@
 # 소스와 호환 조건
 
-이 프로젝트는 기존 휴대용 한국어판 전용입니다. OpenD2K와 GruntMods의 공식 제품이 아니며 양측의 설치 관리자나 업데이트 서비스를 변경하지 않습니다. 호환 대상은 Windows x64, OpenD2K 0.0.7과 GruntMods 1.6.7 자료를 갖춘 6~10번 휴대용 설치본입니다. 임의로 수정한 원본 자료는 파일 검사에서 거부될 수 있습니다.
+이 프로젝트는 기존 휴대용 한국어판 전용입니다. OpenD2K와 GruntMods의 공식 제품이 아니며 양측의 설치 관리자나 업데이트 서비스를 변경하지 않습니다. 호환 대상은 Windows x64, OpenD2K 0.0.7과 GruntMods 1.6.7 자료를 갖춘 6~11번 휴대용 설치본입니다. 임의로 수정한 원본 자료는 파일 검사에서 거부될 수 있습니다.
 
 ## 런처
 
@@ -17,15 +17,15 @@ New-Item -ItemType Directory -Path build -Force | Out-Null
 
 관리 창은 `.local/portable/UpdateCenter.exe`에서 폴더 내 Python 3.13과 루트의 `tools`를 사용합니다. 내장 Python의 모듈 검색 경로에 `../../../tools`가 필요합니다. 공개키는 `tools/release-public.xml`에 있습니다. 배포자 전용 서명키는 제공하지 않습니다.
 
-## 11번 실행 모듈 재현
+## 12번 실행 모듈 재현
 
-엔진 변경분은 [기준 소스](https://github.com/OpenD2K/opend2k/tree/b46ca2504b9ae0bc8c8cc1977cd97715ada5a1b2)와 [한국어 소스](https://github.com/LLYLILLL/OpenD2K-Korean/tree/ko-11)에 적용합니다. 원본 저작권과 [GPL 라이선스](LICENSE), [추가 허가](LICENSE-EXCEPTION.md)를 따릅니다. 원작 게임 자료와 별도 에셋은 각 권리자의 자료입니다.
+엔진 변경분은 [기준 소스](https://github.com/OpenD2K/opend2k/tree/b46ca2504b9ae0bc8c8cc1977cd97715ada5a1b2)와 [한국어 소스](https://github.com/LLYLILLL/OpenD2K-Korean/tree/ko-12)에 적용합니다. 원본 저작권과 [GPL 라이선스](LICENSE), [추가 허가](LICENSE-EXCEPTION.md)를 따릅니다. 원작 게임 자료와 별도 에셋은 각 권리자의 자료입니다.
 
 Windows x64, PowerShell 7, Visual Studio 18 C++ Build Tools, Windows SDK와 dxc, CMake, Ninja, Git을 사용합니다. 다음은 개발용 작업 폴더를 준비하는 예입니다.
 
 ```powershell
-git clone --branch ko-11 https://github.com/LLYLILLL/OpenD2K-Korean.git build-ko
-git clone --branch render-11 https://github.com/LLYLILLL/Launcher.git launcher-src
+git clone --branch ko-12 https://github.com/LLYLILLL/OpenD2K-Korean.git build-ko
+git clone --branch render-12 https://github.com/LLYLILLL/Launcher.git launcher-src
 Copy-Item launcher-src/components build-ko/ -Recurse
 Copy-Item launcher-src/tools/Build-Renderer.ps1,launcher-src/tools/generate_renderer.py,launcher-src/tools/generate_view.py,launcher-src/tools/world_material.py,launcher-src/tools/test_world_material.py build-ko/tools/
 Copy-Item launcher-src/cmake/Renderer.cmake build-ko/cmake/
@@ -57,3 +57,11 @@ git -C .local/upstream rev-parse HEAD
 ```
 
 진단 시 해당 프로세스에서 환경 변수 `D2K_NO_WORLD_CACHE`에 `1`을 설정하면 새 월드 재질 캐시만 비활성화됩니다. 기존 고정 시점 캐시와 스파이스 굴곡 격자는 유지됩니다. 비교가 끝난 뒤에는 해당 변수가 없는 새 프로세스에서 실행하십시오.
+
+## 모델 및 효과 처리
+
+`tools/generate_view.py`는 기준 소스의 `model_pbr_fs`에서 불투명 모델에만 쓰는 셰이더를 생성합니다. 원본의 미프맵을 포함한 색상 텍스처와 정점 속성을 검사합니다. 반투명, 건설, 파편, 실루엣 및 보행 구역처럼 픽셀을 잘라낼 수 있는 그리기 명령에는 기존 처리를 사용합니다. 추가 파이프라인을 생성할 수 없는 경우에도 기존 재질 경로가 유지됩니다.
+
+한 프레임에 효과 사각형이 768개 이상이면 정점 데이터를 재사용할 수 있습니다. 이전 정점과 바이트 단위로 일치할 때만 해당 버퍼 위치를 사용합니다. 그리기 순서와 텍스처 묶음은 매 프레임의 인덱스로 지정합니다. 버퍼 크기가 바뀌거나 프레임을 취소하면 이전 위치를 폐기합니다.
+
+두 최적화는 기본 최적화가 활성화된 NVIDIA Vulkan에서 동작합니다. 비교할 때는 시험 프로세스에서 `D2K_NO_SOLID`를 `1`로 설정해 모델 최적화를, `D2K_NO_RESIDENT`를 `1`로 설정해 효과 재사용을 끌 수 있습니다. 원래 설정으로 돌아가려면 해당 변수를 제거하고 다시 실행하십시오.

@@ -368,10 +368,108 @@
  
  namespace {
  // The sand smoke's floor under full shroud (world px): the sand's level (Terrain: sand 0, plateaus and cliffs above).
-@@ -181,6 +538,17 @@
+@@ -65,6 +422,96 @@
+ 
+ constexpr std::uint32_t kInitialQuads = 8192;
+ constexpr int kSpriteFloats = 19;  // pos3 anchor3 uv2 color4 params4 shadowPoint3
++namespace resident15 {
++constexpr Uint32 nf=4*kSpriteFloats, stride=nf*sizeof(float), index=6*sizeof(Uint32);
++static bool enabled(SDL_GPUDevice* dev) {
++    if(!q8::enabled() || SDL_getenv("D2K_NO_RESIDENT") || !(SDL_GetGPUShaderFormats(dev)&SDL_GPU_SHADERFORMAT_SPIRV))return false;
++    return SDL_strstr(SDL_GetStringProperty(SDL_GetGPUDeviceProperties(dev),SDL_PROP_GPU_DEVICE_NAME_STRING,""),"NVIDIA");
++}
++// Re-emit the current draw order even when two effects share identical vertices.
++// Only the vertex buffer persists between uploads. Never cycle a partially written buffer.
++struct Slots {
++    std::vector<float> shadow;
++    std::vector<Uint32> table,indices,links;
++    std::vector<unsigned char> marks;
++    Uint32 occupied=0;
++    static Uint32 hash(const float* v) {
++        Uint32 p[3]; std::memcpy(p,v,sizeof p);
++        Uint32 h=p[0]*0x9e3779b9u+p[2]*0x85ebca6bu+p[1];
++        h^=h>>16; h*=0x7feb352du; return h^(h>>16);
++    }
++    bool send(SDL_GPUDevice* dev, SDL_GPUCopyPass* cp, SDL_GPUTransferBuffer* tb, SDL_GPUBuffer* vb,
++              SDL_GPUBuffer* ib, const float* data, Uint32 count, Uint32 cap) {
++        auto* base=static_cast<unsigned char*>(SDL_MapGPUTransferBuffer(dev,tb,true));
++        if(!base)return false;
++        if(shadow.size()!=size_t(cap)*nf){
++            shadow.resize(size_t(cap)*nf);
++            table.assign(cap*2,0); links.resize(cap); occupied=0;
++        }
++        auto* remap=reinterpret_cast<Uint32*>(base+size_t(cap)*stride);
++        marks.assign(cap,0);
++        indices.assign(count,0);
++        const auto mask=Uint32(table.size()-1);
++        Uint32 hits=0;
++        for(Uint32 i=0;i<count;i++){
++            auto* v=data+i*nf;
++            auto k=table[hash(v)&mask];
++            // Hashes only select candidates. Compare all original FP32 attributes.
++            for(int n=0;k && n<6;n++,k=links[k-1]){
++                if(!std::memcmp(shadow.data()+(k-1)*nf,v,stride)){
++                    indices[i]=k;marks[k-1]=1;hits++;break;
++                }
++            }
++        }
++        Uint32 spare=0;
++        for(Uint32 i=0;i<count;i++){
++            Uint32 slot;
++            if(!indices[i]){
++                while(marks[spare])++spare;
++                slot=spare++;
++                std::memcpy(shadow.data()+slot*nf,data+i*nf,stride);
++                marks[slot]=2;
++            } else slot=indices[i]-1;
++            const Uint32 b=slot*4;
++            const Uint32 quad[6]={b,b+1,b+2,b+2,b+1,b+3};
++            std::memcpy(remap+i*6,quad,sizeof quad);
++        }
++        std::fill(table.begin(),table.end(),0);
++        occupied=std::max(occupied,spare);
++        for(Uint32 i=0;i<occupied;++i)if(marks[i]){
++            auto& h=table[hash(shadow.data()+i*nf)&mask];links[i]=h;h=i+1;
++        }
++        struct Span{Uint32 start,size;};
++        Span spans[12]{};
++        int ns=0;Uint32 total=0;
++        for(Uint32 i=0;i<spare;){
++            if(marks[i]!=2){++i;continue;}
++            const auto first=i;
++            auto end=i+1;
++            if(ns==11)end=spare;
++            else for(Uint32 j=i+1;j<spare && j<end+12;++j)if(marks[j]==2)end=j+1;
++            auto& span=spans[ns++];span={first*stride,(end-first)*stride};
++            std::memcpy(base+span.start,shadow.data()+first*nf,span.size);
++            total+=span.size;i=end;
++        }
++        SDL_UnmapGPUTransferBuffer(dev,tb);
++        for(int i=0;i<ns;i++){
++            const auto a=spans[i];
++            SDL_GPUTransferBufferLocation src{tb,a.start};
++            SDL_GPUBufferRegion dst{vb,a.start,a.size};
++            SDL_UploadToGPUBuffer(cp,&src,&dst,false);
++        }
++        SDL_GPUTransferBufferLocation src{tb,cap*stride};
++        SDL_GPUBufferRegion dst{ib,0,count*index};
++        SDL_UploadToGPUBuffer(cp,&src,&dst,true);
++        static Uint32 seq=0;
++        if(++seq==96)SDL_Log("Q15 resident %u/%u sent %u/%u spans %d",hits,count,total+dst.size,count*stride,ns);
++        return true;
++    }
++};
++static thread_local std::map<const void*,Slots> live;
++}
++
+ constexpr float kHazeSpeed = 15.0f;
+ constexpr const char* kDriftMode = "both";  // Sand drift: ribbons | ground | both (docs/3d-mode.md "Sand drift")    // Dust haze: world px per game second the veils drift
+ constexpr float kShadowKeep = 0.12f;  // diffuse light kept in full sun shadow (shadow map)
+@@ -181,6 +628,18 @@
  }
  
  Renderer3D::~Renderer3D() {
++    resident15::live.erase(this);
 +    if(auto it=mv9::history.find(this);it!=mv9::history.end()){it->second.release(dev_);mv9::history.erase(it);}
 +
 +    if(auto it=sun8.find(this);it!=sun8.end()){
@@ -386,7 +484,7 @@
      releaseTargets();
      if (weldTex_) SDL_DestroyTexture(weldTex_);
      if (glareGlowTex_) SDL_DestroyTexture(glareGlowTex_);
-@@ -626,6 +994,7 @@
+@@ -626,6 +1085,7 @@
  }
  
  void Renderer3D::releaseTargets() {
@@ -394,7 +492,16 @@
      releaseRadar();
      for (SDL_Texture** t : {&sceneSdl_, &sceneSdl2_}) {
          if (*t) SDL_DestroyTexture(*t);
-@@ -2969,6 +3338,11 @@
+@@ -2760,6 +3220,8 @@
+ bool Renderer3D::prepareFrame(const game::World& w, const CameraPose& want, int viewW, int viewH, float dt, const Options& o) {
+     const Uint64 t0 = SDL_GetTicksNS();
+     if (frame_.cmd) {  // (a prepared frame never drawn: its uploads are dropped)
++        resident15::live.erase(this);
++        quadIndexCap_=0;
+         SDL_CancelGPUCommandBuffer(frame_.cmd);
+         frame_.cmd = nullptr;
+     }
+@@ -2969,6 +3431,11 @@
      for (int j = -2; j <= 2; ++j)
          for (int i = -2; i <= 2; ++i) gsum += terrain_.height(want.cx + i * 64.0f, want.cy + j * 64.0f);
      CameraPose pose = want;
@@ -406,7 +513,25 @@
      constrainPose(pose.yaw, pose.tilt);
      cam_.setShake(o.shakeX, o.shakeY);
      cam_.setViewport(viewW, viewH);
-@@ -3231,6 +3605,11 @@
+@@ -3157,6 +3624,8 @@
+     }
+     const std::uint32_t quads = std::uint32_t(insts_.size());
+     if (quads > spriteCapacity_) {
++        resident15::live.erase(this);
++        quadIndexCap_=0;
+         std::uint32_t cap = std::max(kInitialQuads, spriteCapacity_);
+         while (cap < quads) cap *= 2;
+         if (spriteVB_) SDL_ReleaseGPUBuffer(dev_, spriteVB_);
+@@ -3171,7 +3640,7 @@
+         quadIB_ = SDL_CreateGPUBuffer(dev_, &bi);
+         SDL_GPUTransferBufferCreateInfo tbi{};
+         tbi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+-        tbi.size = cap * 4 * kSpriteFloats * 4;
++        tbi.size = cap * (resident15::stride + (resident15::enabled(dev_) ? resident15::index : 0));
+         spriteTB_ = SDL_CreateGPUTransferBuffer(dev_, &tbi);
+         spriteCapacity_ = cap;
+         // Quad indices, uploaded once per growth (below).
+@@ -3231,6 +3700,11 @@
          SDL_UploadToGPUTexture(cp, &src, &reg, false);
          temps.push_back(tb);
      };
@@ -418,7 +543,7 @@
      SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
      if (!smallTexturesUploaded_) {
          smallTexturesUploaded_ = true;
-@@ -3284,6 +3663,8 @@
+@@ -3284,6 +3758,8 @@
      if (o.epicSandworm && o.effects && o.effects->hasWormSand()) uploadWormSand(cp, *o.effects);
      if (terrainDirty_) {
          radarDirty_ = true;
@@ -427,7 +552,7 @@
          terrainDirty_ = false;
          const auto& tv = terrain_.vertices();
          const auto& ti = terrain_.indices();
-@@ -3327,6 +3708,11 @@
+@@ -3327,6 +3803,11 @@
      if (surroundOn_ && (surroundNew_ || surroundDirty_)) {
          const auto& sv = surround_.vertices();
          const auto& si = surround_.indices();
@@ -439,10 +564,58 @@
          if (surroundNew_) {
              if (surroundVB_) SDL_ReleaseGPUBuffer(dev_, surroundVB_);
              if (surroundIB_) SDL_ReleaseGPUBuffer(dev_, surroundIB_);
-@@ -3381,6 +3767,24 @@
-         SDL_GPUTransferBufferLocation src{spriteTB_, 0};
-         SDL_GPUBufferRegion reg{spriteVB_, 0, bytes};
-         SDL_UploadToGPUBuffer(cp, &src, &reg, true);
+@@ -3362,25 +3843,54 @@
+         const std::vector<float> idx(tileMapCpu_.begin(), tileMapCpu_.end());
+         uploadTex(cp, idx.data(), Uint32(idx.size() * 4), tileMap_, w.width(), w.height());
+     }
+-    if (quads > 0 && spriteTB_ && spriteVB_) {
++    bool spritesReady15=false;
++    if (quads > 0 && spriteTB_ && spriteVB_ && quadIB_) {
+         // Quad index buffer: (re)filled whenever the buffers grew.
+-        if (quadIndexCap_ != spriteCapacity_ && quadIB_) {
+-            std::vector<std::uint32_t> idx(std::size_t(spriteCapacity_) * 6);
+-            for (std::uint32_t q = 0; q < spriteCapacity_; ++q) {
+-                const std::uint32_t b = q * 4;
+-                const std::uint32_t six[6] = {b, b + 1, b + 2, b + 2, b + 1, b + 3};
+-                std::memcpy(&idx[std::size_t(q) * 6], six, sizeof six);
+-            }
+-            upload(cp, idx.data(), Uint32(idx.size() * 4), quadIB_);
+-            quadIndexCap_ = spriteCapacity_;
+-        }
+-        const Uint32 bytes = quads * 4 * kSpriteFloats * 4;
+-        void* p = SDL_MapGPUTransferBuffer(dev_, spriteTB_, true);
+-        std::memcpy(p, verts_.data(), bytes);
+-        SDL_UnmapGPUTransferBuffer(dev_, spriteTB_);
+-        SDL_GPUTransferBufferLocation src{spriteTB_, 0};
+-        SDL_GPUBufferRegion reg{spriteVB_, 0, bytes};
+-        SDL_UploadToGPUBuffer(cp, &src, &reg, true);
++        const bool stream15=quads>=768 && resident15::enabled(dev_);
++        if(stream15 && resident15::live[this].send(dev_,cp,spriteTB_,spriteVB_,quadIB_,verts_.data(),quads,spriteCapacity_)){
++            quadIndexCap_=0;
++            spritesReady15=true;
++        } else {
++            resident15::live.erase(this);
++            if (quadIndexCap_ != spriteCapacity_ && quadIB_) {
++                std::vector<std::uint32_t> idx(std::size_t(spriteCapacity_) * 6);
++                for (std::uint32_t q = 0; q < spriteCapacity_; ++q) {
++                    const std::uint32_t b = q * 4;
++                    const std::uint32_t six[6] = {b, b + 1, b + 2, b + 2, b + 1, b + 3};
++                    std::memcpy(&idx[std::size_t(q) * 6], six, sizeof six);
++                }
++                upload(cp, idx.data(), Uint32(idx.size() * 4), quadIB_);
++                quadIndexCap_ = spriteCapacity_;
++            }
++            const Uint32 bytes = quads * 4 * kSpriteFloats * 4;
++            void* p = SDL_MapGPUTransferBuffer(dev_, spriteTB_, true);
++            if(p){
++                std::memcpy(p, verts_.data(), bytes);
++                SDL_UnmapGPUTransferBuffer(dev_, spriteTB_);
++                SDL_GPUTransferBufferLocation src{spriteTB_, 0};
++                SDL_GPUBufferRegion reg{spriteVB_, 0, bytes};
++                SDL_UploadToGPUBuffer(cp, &src, &reg, true);
++                spritesReady15=true;
++            }
++        }
 +    }
 +
 +    if(q8::enabled() && designed && terrain_.reimagined() && cullMarginNdc_==0){
@@ -464,7 +637,7 @@
      }
      SDL_EndGPUCopyPass(cp);
      for (auto* tb : temps) SDL_ReleaseGPUTransferBuffer(dev_, tb);
-@@ -3507,28 +3911,90 @@
+@@ -3507,28 +4017,90 @@
          sti.store_op = SDL_GPU_STOREOP_STORE;
          sti.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
          sti.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
@@ -563,7 +736,7 @@
              if (drawModels) drawCalls_ += models_->drawShadowDepth(sp, cmd, mf);
              if (drawWild) drawCalls_ += wild3d_->drawDepth(sp, cmd, lightVP, shadowFmt_, true);
              SDL_EndGPURenderPass(sp);
-@@ -3677,7 +4143,13 @@
+@@ -3677,7 +4249,13 @@
              ev.maskH = shroudMaskH;
              ev.dt = dt;
              ev.maskSnap = shroud_ && shroud_->snapped();
@@ -577,7 +750,16 @@
          }
      }
  
-@@ -3774,7 +4246,18 @@
+@@ -3693,7 +4271,7 @@
+     frame_.shroudTex = shroudTex;
+     frame_.shroudMaskW = shroudMaskW;
+     frame_.shroudMaskH = shroudMaskH;
+-    frame_.quads = quads;
++    frame_.quads = spritesReady15 ? quads : 0;
+     frame_.fogStart = fogStart;
+     frame_.fogEnd = fogEnd;
+     frame_.drawModels = drawModels;
+@@ -3774,7 +4352,18 @@
      mf.viewProj = rc.viewProj();
      mf.eye = rc.eye();
      const bool drawModels = frame_.drawModels, drawWild = frame_.drawWild;
@@ -597,7 +779,7 @@
      const bool surroundDraw = frame_.surroundDraw;
      const Mat4& lightVP = frame_.lightVP;
      const float (&shadowU)[4] = frame_.shadowU;
-@@ -3805,7 +4288,7 @@
+@@ -3805,7 +4394,7 @@
      dti.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
      // A half-size depth of the scene from the camera (terrain, rocks, models, animals through their depth-only
      // pipelines) into `target`: the ambient occlusion's pre-pass, also the Sandstorm shroud's (render3d/shroud_haze3d.*).
@@ -606,7 +788,7 @@
          SDL_GPUDepthStencilTargetInfo ad{};
          ad.texture = target;
          ad.clear_depth = 1;
-@@ -3823,23 +4306,23 @@
+@@ -3823,23 +4412,23 @@
          SDL_PushGPUVertexUniformData(cmd, 0, &avu, sizeof avu);
          SDL_GPUBufferBinding avb{terrainVB_, 0};
          SDL_BindGPUVertexBuffers(ap, 0, &avb, 1);
@@ -634,7 +816,7 @@
              ModelFrame amf = mf;
              amf.lightViewProj = vp;
              amf.shadowFormat = shadowFmt_;
-@@ -3850,6 +4333,63 @@
+@@ -3850,6 +4439,63 @@
          SDL_EndGPURenderPass(ap);
          return true;
      };
@@ -698,7 +880,7 @@
      // Ambient occlusion (docs/3d-mode.md "Ambient occlusion"; render3d/ssao.*): a half-size depth of the scene
      // from the camera (terrain, rocks, models through their depth-only pipelines), the occlusion from it and its
      // blur; the scene pass's lit shaders then scale their sky light by it (PointLightsU::ssao).
-@@ -3918,18 +4458,6 @@
+@@ -3918,18 +4564,6 @@
      // With the pass on, the lit shaders darken only the innermost part of the shroud's soft band (shroudLit) and the
      // storm's edge covers the rest: lit ground between its dust. (Set before anything lit is drawn this frame.)
      lightsU_.storm[0] = hazeDepth ? 1.0f : 0.0f;
@@ -717,7 +899,7 @@
              DesignedTerrain::Frame df;
              df.viewProj = vp;
              df.eye = E;
-@@ -3958,15 +4486,34 @@
+@@ -3958,15 +4592,34 @@
              df.time = float(double(w.gameTicks()) / 20.0);
              df.surround = surroundDraw ? 1 : 0;
              df.linearMirror = linearMirror_;
@@ -755,7 +937,7 @@
              if (clutterOn_) drawCalls_ += clutter_->draw(pass, cmd, df);
          } else if (terrainVB_ && terrainIB_ && tileArray_ && tileMap_) {
              SDL_BindGPUGraphicsPipeline(pass, terrainPipe_);
-@@ -4215,6 +4762,44 @@
+@@ -4215,6 +4868,44 @@
              }
          }
          if (!drawn) haze_->draw(cmd, sceneTex_, colorFormat_, hazeDepth, shroudTex, look, hv);

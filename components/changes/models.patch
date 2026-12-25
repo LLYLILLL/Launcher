@@ -30,13 +30,65 @@
  
  #include "render/decor_assets.hpp"
  #include "render/decor_props.hpp"
-@@ -48,8 +73,38 @@
+@@ -48,8 +73,90 @@
  #include <thread>
  #include <unordered_set>
  
  namespace d2k::render3d {
 +SDL_GPUShader* depthInstances8(SDL_GPUDevice*);
 +static std::map<const void*,bool> depthBatch8;
++#include "solidCode15.inc"
++
++namespace solid15 {
++static std::map<const void*,SDL_GPUGraphicsPipeline*> opaque;
++static std::set<SDL_GPUTexture*> solid;
++// Every mip must survive a 0.5 alpha cut. Reject unsupported layouts and transparent palette entries.
++static bool coverage(const unsigned char* data,size_t n,int codec) {
++    if(!data || !n)return false;
++    if(codec==0){
++        for(size_t p=3;p<n;p+=4)if(data[p]<129)return false;
++        return n%4==0;
++    }
++    if(codec==1){
++        if(n%8)return false;
++        for(size_t i=0;i<n;i+=8){
++            Uint16 lo=0,hi=0;Uint32 bits=0;
++            std::memcpy(&lo,data+i,2);std::memcpy(&hi,data+i+2,2);
++            if(lo>hi)continue;
++            std::memcpy(&bits,data+i+4,4);
++            if(bits & (bits>>1) & 0x55555555u)return false;
++        }
++        return true;
++    }
++    if(codec!=3 || n%16)return false;
++    for(size_t i=0;i<n;i+=16){
++        if(data[i]<129 || data[i+1]<129)return false;
++        if(data[i]>data[i+1])continue;
++        Uint64 bits=0;std::memcpy(&bits,data+i+2,6);
++        for(int j=0;j<16;++j,bits>>=3)if((bits&7)==6)return false;
++    }
++    return true;
++}
++static void drop(SDL_GPUDevice* dev,const void* key){
++    auto it=opaque.find(key);
++    if(it!=opaque.end()){SDL_ReleaseGPUGraphicsPipeline(dev,it->second);opaque.erase(it);}
++}
++static void create(SDL_GPUDevice* dev,const void* key,SDL_GPUGraphicsPipelineCreateInfo pi){
++    if(!SDL_getenv("D2K_8_MESH") || SDL_getenv("D2K_NO_SOLID") || !(SDL_GetGPUShaderFormats(dev)&SDL_GPU_SHADERFORMAT_SPIRV))return;
++    const char* name=SDL_GetStringProperty(SDL_GetGPUDeviceProperties(dev),SDL_PROP_GPU_DEVICE_NAME_STRING,"");
++    if(!SDL_strstr(name,"NVIDIA"))return;
++    SDL_GPUShaderCreateInfo info{};
++    info.format=SDL_GPU_SHADERFORMAT_SPIRV;info.stage=SDL_GPU_SHADERSTAGE_FRAGMENT;
++    info.code=solidCode15;info.code_size=sizeof solidCode15;info.entrypoint="model_pbr_fs";
++    info.num_samplers=6;info.num_uniform_buffers=3;info.num_storage_buffers=1;
++    auto* fs=SDL_CreateGPUShader(dev,&info);
++    if(!fs)return;
++    pi.fragment_shader=fs;
++    if(auto* p=SDL_CreateGPUGraphicsPipeline(dev,&pi))opaque[key]=p;
++    SDL_ReleaseGPUShader(dev,fs);
++}
++}
++
 +namespace mv9 {
 +using Owner=std::array<Uint32,7>; // 종류, 가문, 슬롯, 생성 틱, 유형, 타일 또는 운송 상태
 +using Key=std::pair<Owner,std::array<Uint32,4>>;
@@ -69,7 +121,7 @@
  namespace fs = std::filesystem;
  
  namespace {
-@@ -506,8 +561,14 @@
+@@ -506,8 +613,15 @@
      countedGpuBuf_ = gpuBufBytes_;
  }
  
@@ -79,12 +131,72 @@
 +        mv9::tracked.erase(it);
 +    }
 +
++    solid15::drop(dev_,this);
 +    depthBatch8.erase(this);
      releaseGpu();
      models_.clear();
      account();
      if (dev_) {
-@@ -2432,8 +2493,10 @@
+@@ -526,8 +640,9 @@
+     }
+ }
+ 
+ void ModelRenderer::releaseGpu() {
++    for(const auto& g:gpu_)solid15::solid.erase(g.tex);
+     if (!dev_) return;
+     for (auto& g : gpu_)
+         for (SDL_GPUTexture* t : {g.tex, g.pbrTex, g.nrmTex})
+             if (t) SDL_ReleaseGPUTexture(dev_, t);
+@@ -1910,8 +2025,9 @@
+         return true;
+     pbrBuilt_ = anyPbr;
+     if (dev_ && dev != dev_) return false;  // one device per app
+     dev_ = dev;
++    solid15::drop(dev_,this);
+     if (meshPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, meshPipe_);
+     if (shadowPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, shadowPipe_);
+     if (projShadowPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, projShadowPipe_);
+     if (depthPipe_) SDL_ReleaseGPUGraphicsPipeline(dev_, depthPipe_);
+@@ -1997,8 +2113,9 @@
+             opaque.blend_state.color_write_mask = SDL_GPU_COLORCOMPONENT_R | SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B;
+             pi.target_info.color_target_descriptions = &opaque;
+             meshOpaquePipe_ = createPipeline(dev_, pi, "models meshOpaquePipe");
+             withPbr(pbrOpaquePipe_);
++        if(pbrOpaquePipe_ && !sheet_)solid15::create(dev_,this,pi);
+             pi.target_info.color_target_descriptions = &ctd;
+         }
+         if (stencil) {
+             SDL_GPUStencilOpState st{};
+@@ -2230,8 +2347,9 @@
+             return k < dg.parts.size() && !dg.parts[k].empty() ? &dg.parts[k] : nullptr;
+         };
+         GpuModel g;
+         g.anchor = m.anchor;
++        const auto begin15=v.size();
+         g.body = put(m.body, plan, true, gearOf(gear, 0));
+         g.turret = put(m.turret, plan);
+         g.shadow = put(m.shadow);
+         g.house = put(m.house, plan, false, gearOf(gear, 1));
+@@ -2287,8 +2405,18 @@
+             g.lodHouse = put(m.lodHouse, plan, false, gearOf(lodGear, 1));
+             g.hasLod = true;
+         }
+         if (!overlayRoot_.empty()) uploadFactory(int(mi), g, isUnit[mi] != 0, idx);
++        // Textures can be uploaded before the pipeline is built. Keep this test independent of pipeline creation order.
++        if(g.tex && g.pbrTex && g.nrmTex && SDL_getenv("D2K_8_MESH") && !SDL_getenv("D2K_NO_SOLID")){
++            const auto& t=m.colorTex;
++            const int fmt=t.format==TexFormat::BC1 ? 1 : t.format==TexFormat::BC3 ? 3 : t.format==TexFormat::RGBA8 ? 0 : -1;
++            bool ok=!t.empty()?solid15::coverage(t.data.data(),t.data.size(),fmt):
++                    solid15::coverage(reinterpret_cast<const unsigned char*>(m.texture.data()),m.texture.size()*4,0);
++            static_assert(kVertexFloats==25);
++            for(size_t p=begin15+15;ok && p<v.size();p+=kVertexFloats)ok=v[p]<=0.0f;
++            if(ok)solid15::solid.insert(g.tex);
++        }
+         gpu_.push_back(g);
+     }
+     for (std::size_t k = firstModel; k < assembly_.size(); ++k)
+         std::vector<std::uint16_t>().swap(assembly_[k].bodyTris);  // only the parts stay (Effects)
+@@ -2432,8 +2560,10 @@
      return success && vb_ && ib_;
  }
  
@@ -95,7 +207,7 @@
      if (!active() || !ensurePipelines(dev, f)) return;
      // Types that appeared since (pending, docs/memory.md): read now, uploaded below as a page of their own.
      if (f.world) loadPending(*f.world, f.breaches);
-@@ -2444,8 +2507,9 @@
+@@ -2444,8 +2574,9 @@
      const Uint64 t0 = SDL_GetTicksNS();
      const std::size_t cached = poseCache_.size();
      collect(f);
@@ -105,7 +217,7 @@
      // D2K_ANIM_STATS=1: animation cost, logged every 120 frames (docs/3d-models.md "Animation").
      static const bool stats = [] {
          const char* e = std::getenv("D2K_ANIM_STATS");
-@@ -3041,8 +3105,10 @@
+@@ -3041,8 +3172,10 @@
      if (silOn_ && sideIdx == silSide_ && !flying && !d.shadowOnly && d.alpha >= 1 && !silNear_.empty()) {
          const int cx = u.posX >> 21, cy = u.posY >> 21;
          d.silhouette = w.inBounds(cx, cy) && silNear_[std::size_t(cy * silNearW_ + cx)] != 0;
@@ -116,7 +228,7 @@
      if (beat && !d.shadowOnly)  // the faint wings at both stroke ends: the beat reads as a blur at 60 fps instead of strobing
          for (int e = 0; e < 2; ++e) {
              Draw gd = d;
-@@ -4003,8 +4069,9 @@
+@@ -4003,8 +4136,9 @@
                      d.walk[2] = float(m);
                      d.walk[3] = groundY + 1.25f;  // its floor (lifted 0.75 px) stays an ordinary part
                      walkers.push_back({b.tileX, b.tileY, m, draws_.size()});
@@ -126,7 +238,7 @@
          };
          // Fog of war fades (render/fog_fade.hpp; not in the 2D machinery sheets: MapRenderer fades those tiles itself).
          const render::FogFade* fogFade = machineryOnly_ ? nullptr : render::currentFogFade();
-@@ -4613,16 +4680,27 @@
+@@ -4613,16 +4747,27 @@
      auto pbrMaps = [&](const Draw& d) {
          const GpuModel& g = gpu_[std::size_t(d.model)];
          return g.pbrTex && g.nrmTex && pbrPipe_ && pbrOpaquePipe_;
@@ -156,7 +268,42 @@
  
  int ModelRenderer::draw(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, const ModelFrame& f) {
      {  // dynamic point lights (fragment uniform buffer 1 of model_fs)
-@@ -4989,16 +5067,109 @@
+@@ -4893,8 +5038,10 @@
+         bound = p;
+         lastBoundModel = nullptr;
+     };
+     bool blendBound = !meshOpaquePipe_;
++    auto pipe15=solid15::opaque.find(this);
++    int count15=0;
+     // setSilhouettes: the own ground units (Draw::silhouette) wait until everything else is drawn (when the silhouette
+     // pipeline exists), then their hidden parts are painted flat (silPipe_), then they are drawn as usual over that.
+     const bool silPass = silPipe_ && std::any_of(draws_.begin(), draws_.end(), [](const Draw& d) { return d.silhouette; });
+     auto meshes = [&](bool silhouettes) {
+@@ -4913,17 +5060,22 @@
+                 lastBoundModel = nullptr;
+             }
+             if (anyPbr) {  // (Reimagined) switch between the plain and the PBR pipeline of the group
+                 const bool p = pbr(gpu_[std::size_t(d.model)]);
+-                use(group == 0 ? (p ? pbrOpaquePipe_ : meshOpaquePipe_) : (p ? pbrPipe_ : meshPipe_));
++                if (group==0 && p && pipe15!=solid15::opaque.end() && !d.silhouette && !d.ghost && !d.piece.count &&
++                d.build[1]==0 && d.walkRef==0 && d.wreck[0]==0 && solid15::solid.count(gpu_[std::size_t(d.model)].tex)){
++                use(pipe15->second);++count15;
++            }else use(group == 0 ? (p ? pbrOpaquePipe_ : meshOpaquePipe_) : (p ? pbrPipe_ : meshPipe_));
+             }
+             const bool walkBuilding = d.walkRef > 0 && d.walk[2] > 0;
+             walking |= walkBuilding;
+             stencilRef(d.walkRef > 0 && !walkBuilding ? d.walkRef : 0);
+             drawMesh(d, walkBuilding ? 1.0f : 0.0f);
+         }
+     };
+     meshes(false);
++    static unsigned solidFrames=0;
++    if(++solidFrames==90)SDL_Log("Q15 solid %d/%zu textures %zu",count15,draws_.size(),solid15::solid.size());
+     if (silPass) {
+         // The outline pass (silhouette_fs; owner 2026-12-18: a thin outline, not a flat shape): the model moved 12 px
+         // towards the eye (a hull sunk a little into the relief or behind a low ledge: no rim there), house colour
+         // brightened towards white so a dark colour still reads over a dark roof; outline ~1.5 px at 800 lines (grows
+@@ -4989,16 +5141,109 @@
  
  // The meshes as casters of the sun shadow map (docs/3d-mode.md "Sun shadows"): depth only,
  // opaque models only (stealthed ones cast nothing).
@@ -267,7 +414,7 @@
          if (vs && fs) {
              SDL_GPUGraphicsPipelineCreateInfo pi{};
              pi.vertex_shader = vs;
-@@ -5035,26 +5206,61 @@
+@@ -5035,26 +5280,61 @@
      SDL_GPUBufferBinding vb{pages_.front().vb, 0}, ib{pages_.front().ib, 0};
      SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
      SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
@@ -330,7 +477,7 @@
          SDL_DrawGPUIndexedPrimitives(pass, r.count, 1, r.first, 0, 0);
          ++calls;
      };
-@@ -5075,8 +5281,18 @@
+@@ -5075,8 +5355,18 @@
              drawRange(d.lod ? g.lodHouse : g.house, houseOnTurret ? turret : body, houseOnTurret ? -1 : d.palette, d.unfold,
                        houseOnTurret ? nullptr : d.drive);
          if (d.turret && (d.parts & 2)) drawRange(d.lod ? g.lodTurret : g.turret, turret, -1, d.unfold);
